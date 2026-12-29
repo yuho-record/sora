@@ -1,12 +1,12 @@
-import { strokePaths, landing, landingView, landingWait, entryTip, batchPressure, pageSize, paperColors, paperTone, dotStep, cropOf, imageFrame, drawPhoto, tidyShape, denseLine } from "./ink.js?v=ink36";
+import { strokePaths, landing, landingView, landingWait, entryTip, batchPressure, pageSize, paperColors, paperTone, dotStep, cropOf, imageFrame, drawPhoto, tidyShape, denseLine } from "./ink.js?v=ink37";
 import { addRef, keepStamp,
   summaries,
   commitBook,
   commitTransfer,
   inkSaver,
   editions,
-  matchesLibrary, fileBooks } from "./storage.js?v=ink36";
-const backup = () => import("./backup.js?v=ink36");
+  matchesLibrary, fileBooks } from "./storage.js?v=ink37";
+const backup = () => import("./backup.js?v=ink37");
 const $ = (id) => document.getElementById(id);
 // 2画面の時は、使っている側の面を指す。
 let desk = $("desk"),
@@ -18,7 +18,7 @@ let desk = $("desk"),
 // 古いiPadのSafariは、ペンの座標の小数を切り捨てる。ページを1/4で表示し、中身を4倍に描くと、
 // 見た目を変えずに、届く座標の刻みが1/4になる。1/4が効かなければ1/2を試す。unit はページの1pxに対する見た目の倍率。
 // 効かない端末では元の表示に戻す。26.2以降のSafariは小数を渡すので使わない。
-let unit = 1;
+let unit = 1, textAdjust = "";
 const safari = /Version\/(\d+)\.(\d+)/.exec(navigator.userAgent);
 const oldPad = /^Apple/.test(navigator.vendor) && navigator.maxTouchPoints > 1 &&
   !(safari && +safari[1] + safari[2] / 100 >= 26.02);
@@ -27,10 +27,30 @@ function finerInput() {
   if (!oldPad || innerWidth <= 720) return;
   const normal = meta.content, wide = innerWidth;
   const sizes = document.createElement("style");
+  // 文字の幅を、同じ画面の100pxの枠と比べる。拡大の前と同じ割合なら、文字も一緒に拡大されている。
+  function textWidths() {
+    const probe = document.createElement("div");
+    probe.style.cssText = "position:fixed;left:0;top:0;visibility:hidden;white-space:nowrap";
+    probe.innerHTML = '<div style="width:100px"></div><span>文字の幅</span><br><span style="font-size:12px">文字の幅</span><br><span style="font-size:28px">文字の幅</span><button><span>文字の幅</span></button>';
+    document.body.append(probe);
+    const [box, ...texts] = [probe.firstChild, ...probe.querySelectorAll("span")].map(e => e.getBoundingClientRect().width);
+    probe.remove();
+    return texts.map(width => width / box);
+  }
+  const right = textWidths();
+  // 古いWebKitは、ホーム画面から開いた時だけ「100%」の指定で拡大を掛け忘れ、文字が1/4になる。
+  // Safariで開いた時は、指定が無いと文字を勝手に大きくする。開き方を推し量らず、測って合う方を使う。
+  function fitText() {
+    return ["100%", "auto"].some(value => {
+      textAdjust = value;
+      measure();
+      return textWidths().every((width, i) => Math.abs(width / right[i] - 1) < .08);
+    });
+  }
   function measure() {
     // 画面に対する割合の単位は、倍率のかけ方がブラウザの版で違う。実際の寸法で置き換える。
     const w = innerWidth / unit / 100, h = innerHeight / unit / 100;
-    sizes.textContent = `html{-webkit-text-size-adjust:100%}main{padding:${5 * h}px 5%}
+    sizes.textContent = `html{-webkit-text-size-adjust:${textAdjust}}main{padding:${5 * h}px 5%}
       dialog{max-height:${92 * h}px}#lassoMenu{max-width:${100 * w - 24}px}
       #overviewDialog,#trashDialog{width:${Math.min(920, 94 * w)}px;height:${Math.min(840, 88 * h)}px}
       #modal:has(#paperOptions:not([hidden])){width:${Math.min(438, 95 * w)}px;max-height:${94 * h}px}`;
@@ -39,15 +59,23 @@ function finerInput() {
     if (unit === 1) return;
     finish();
     unit = 1;
+    textAdjust = "";
     removeEventListener("resize", check);
     sizes.remove();
     root.style.zoom = "";
     meta.content = normal;
     if (ready) layout();
   }
+  // 倍率の変更の直後は、ブラウザの計算が遅れることがある。合わなければ1秒まで測り直す。
+  let again = 0, missed = 0;
   function check() {
-    if (innerWidth / unit <= 720) restore();
-    else measure();
+    clearTimeout(again);
+    if (unit === 1) return;
+    if (innerWidth / unit <= 720) return restore();
+    if (fitText()) return missed = 0;
+    missed ||= performance.now();
+    if (performance.now() - missed > 1000) restore();
+    else again = setTimeout(check, 100);
   }
   document.head.append(sizes);
   (function enlarge(times) {
@@ -58,8 +86,9 @@ function finerInput() {
     meta.content = `initial-scale=${s},minimum-scale=${s},maximum-scale=${s},user-scalable=no`;
     (function confirm() {
       if (Math.abs(innerWidth / wide - unit) < .1 * unit) {
-        measure();
+        check();
         addEventListener("resize", check);
+        for (const wait of [300, 1500]) setTimeout(check, wait);
         if (ready) layout();
       } else if (++tries < 20) setTimeout(confirm, 50);
       else if (unit > 2) enlarge(2);
@@ -5035,7 +5064,7 @@ $("inspectInk").onclick = () => {
     "手が着いた直後に届いたペン　0.3秒以内 " + counts.near + " ／ 1秒以内 " + counts.soon,
     "書き始めの受け取りの遅れ　最長 " + Math.round(counts.wait) + " ms（40 ms以上 " + counts.late + " 回）",
     "画面の位置を戻した回数 " + shifts + " ／ 画面の拡大 " + Math.round((window.visualViewport?.scale ?? 1) * unit * 100) + "%",
-    "座標の細かさ " + (unit > 1 ? unit + "倍" : whole ? "標準" : "小数あり"),
+    "座標の細かさ " + (unit > 1 ? unit + "倍（文字 " + textAdjust + "）" : whole ? "標準" : "小数あり"),
     "ページ内 " + n + " 画（点を含む・蛍光ペンを除く）",
     "指書き " + (finger ? "オン" : "オフ"),
   ].join("\n");
@@ -6726,7 +6755,7 @@ async function exportCurrent(asPDF) {
     const options = { ...exportOptions(), current: doc };
     const name = filename(snapshot.title);
     if (asPDF) {
-      const { portablePDF } = await import("./portable.js?v=ink36");
+      const { portablePDF } = await import("./portable.js?v=ink37");
       const file = await portablePDF(snapshot, readFile, {
         ...options,
         onPage: (n, total) => options.progress(1, 1, n, total),
@@ -6777,7 +6806,7 @@ async function exportPages(list, images) {
     const snapshot = structuredClone({ ...book, pages: list.map((i) => book.pages[i]) });
     const options = { ...exportOptions(), current: doc,
       onPage: (n, total) => (notice.textContent = n + " / " + total + " ページを準備中…") };
-    const { portablePDF, portableImages } = await import("./portable.js?v=ink36");
+    const { portablePDF, portableImages } = await import("./portable.js?v=ink37");
     const title = filename(snapshot.title), ranges = pageRanges(list);
     const name = title + "（" + (ranges.length > 24 ? list.length + "ページ分" : ranges + "ページ") + "）";
     if (!images) return await savePDF(await portablePDF(snapshot, readFile, options), name + ".pdf");

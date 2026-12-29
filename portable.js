@@ -1,4 +1,4 @@
-import { strokePaths, pageSize, paperColors, paperTone, dotStep, drawPhoto } from "./ink.js?v=ink36";
+import { strokePaths, pageSize, paperColors, paperTone, dotStep, drawPhoto } from "./ink.js?v=ink37";
 
 const num = (x) => {
   if (!Number.isFinite(x) || Math.abs(x) > 1e8) throw Error("Invalid geometry");
