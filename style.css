@@ -72,7 +72,7 @@ header {
 main {
   max-width: 1160px;
   margin: auto;
-  padding: 5vh 5%;
+  padding: 18px 5% 5vh;
 }
 h1 {
   font-size: 28px;
@@ -108,7 +108,7 @@ button.primary {
   color: white;
   padding-inline: 17px;
 }
-#pdf {
+#pdf, #new {
   background: white;
   border: 1px solid #dce2ec;
 }
@@ -943,6 +943,14 @@ footer > * {
 #finder:has(#find:not([hidden])) {
   margin: 16px 0;
 }
+#order {
+  min-height: 44px;
+  margin-left: auto;
+  font-size: 16px;
+}
+#order[hidden] {
+  display: none;
+}
 #findCount {
   color: #52677f;
   font-size: 13px;
@@ -996,6 +1004,12 @@ footer > * {
 #folders [aria-pressed="true"] {
   background: #205abb;
   color: white;
+}
+#sortBooks[hidden] {
+  display: none;
+}
+#shelfTools #binPurge {
+  color: #b3261e;
 }
 #sortBooks {
   margin-left: auto;
@@ -1322,4 +1336,46 @@ footer > * {
 }
 .book:not(.empty) {
   padding: 12px 14px 14px;
+}
+#next .on, #next.more .off {
+  display: none;
+}
+#next.more .on {
+  display: inline;
+}
+#next.more {
+  background: #e4edff;
+  color: #205abb;
+}
+main h1 {
+  margin: 0;
+}
+main > .line:first-child {
+  min-height: 48px;
+}
+#grid {
+  margin-top: 16px;
+}
+#libraryInfo, #home .rescue {
+  display: inline-flex;
+  margin-right: 14px;
+}
+/* 題名の行数が違っても、表紙の高さをそろえる。 */
+.book:not(.empty):not([hidden]), .shelfBook:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 0;
+}
+/* フォルダが無い時は、「整理」を検索と同じ行に置く。 */
+@media (min-width: 721px) {
+  #finder:has(#find:not([hidden])) + #folders:not(:has(.folder)) {
+    margin-top: -60px;
+    margin-bottom: 16px;
+    pointer-events: none;
+  }
+  #finder:has(#find:not([hidden])) + #folders:not(:has(.folder)) button {
+    pointer-events: auto;
+  }
 }

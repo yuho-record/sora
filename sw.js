@@ -1,4 +1,4 @@
-const cacheName = "sora-ink38";
+const cacheName = "sora-ink39";
 const maps = [
             "cmaps/78-EUC-H.bcmap",
             "cmaps/78-EUC-V.bcmap",
@@ -169,7 +169,7 @@ const maps = [
             "cmaps/V.bcmap",
             "cmaps/WP-Symbol.bcmap",
 ];
-const core = ["./", "index.html", "style.css?v=ink38", "app.js?v=ink38", "zip.js?v=zipfix2","portable.js?v=ink38","ink.js?v=ink38","backup.js?v=ink38","storage.js?v=ink38","check-notes.html","check-notes.js?v=ink38", "icon.png", "manifest.webmanifest",
+const core = ["./", "index.html", "style.css?v=ink39", "app.js?v=ink39", "zip.js?v=zipfix2","portable.js?v=ink39","ink.js?v=ink39","backup.js?v=ink39","storage.js?v=ink39","check-notes.html","check-notes.js?v=ink39", "icon.png", "manifest.webmanifest",
   "icons.js", "cover.svg", "pdf.min.mjs", "pdf.worker.min.mjs"];
 self.oninstall = event => event.waitUntil((async () => {
   const cache = await caches.open(cacheName);

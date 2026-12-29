@@ -12,7 +12,7 @@
     href="icon.png"
   /><meta name="apple-mobile-web-app-title" content="Sora Notes" />
   <link rel="icon" href="cover.svg" /><title>Sora Notes</title
-  ><link rel="stylesheet" href="style.css?v=ink38" />
+  ><link rel="stylesheet" href="style.css?v=ink39" />
   <body>
     <dialog id="progress">
       <p id="notice"></p>
@@ -34,14 +34,15 @@
           <h1>ノート一覧</h1>
           <span class="grow"></span
           ><button id="pdf"><i data-lucide="file-up"></i>PDFを読み込む</button
-          ><button class="primary" id="new">
-            <i data-lucide="plus"></i>新規ノート
+          ><button id="new"><i data-lucide="plus"></i>新規ノート</button
+          ><button class="primary" id="quick" title="前と同じ台紙で、すぐに書き始める">
+            <i data-lucide="pen-line"></i>すぐ書く
           </button>
         </div>
         <div id="libraryInfo" role="status">読み込み中…</div>
         <div class="rescue">
           <button id="retryLibrary" hidden>再読み込み</button
-          ><a href="./check-notes.html">保存状況の確認・救出</a><span>版 2026-12-29 8094121</span>
+          ><a href="./check-notes.html">保存状況の確認・救出</a><span>版 2026-12-30 b98d256</span>
         </div>
         <div id="backupStatus" hidden>
           <span id="backupMessage" role="status"></span>
@@ -56,6 +57,7 @@
         <div class="line" id="finder">
           <input id="find" type="search" placeholder="題名で探す" aria-label="題名で探す" autocomplete="off" hidden>
           <span id="findCount" role="status"></span>
+          <select id="order" aria-label="一覧の並び順" hidden><option value="new">新しい順</option><option value="title">題名順</option></select>
         </div>
         <div class="line" id="folders" hidden></div>
         <div class="line" id="shelfTools" hidden>
@@ -65,6 +67,11 @@
           <button id="shelfMove">移す</button>
           <button id="shelfRename">名前を変える</button>
           <button id="shelfDissolve">フォルダをなくす</button>
+          <button id="shelfCopy">複製</button>
+          <button id="shelfBin">ゴミ箱に入れる</button>
+          <button id="binAll" hidden>すべて選ぶ</button>
+          <button id="binBack" hidden>元の場所に戻す</button>
+          <button id="binPurge" hidden>完全に削除</button>
         </div>
         <div class="line" id="shelfNote">
           <span id="shelfMessage" role="status"></span>
@@ -124,7 +131,7 @@
         <button id="prev" title="前"><i data-lucide="chevron-left"></i></button
         ><select id="pages" aria-label="ページ番号"></select
         ><button id="next" title="次">
-          <i data-lucide="chevron-right"></i></button
+          <i class="off" data-lucide="chevron-right"></i><i class="on" data-lucide="plus"></i></button
         ><button id="mark" aria-pressed="false"><i data-lucide="bookmark"></i></button
         ><button id="add"><i data-lucide="file-plus-2"></i>ページ追加</button
         ><button id="paperSettings" aria-haspopup="dialog">台紙</button
@@ -247,6 +254,6 @@
     </dialog>
     <input type="file" id="file" hidden />
     <script src="icons.js"></script>
-    <script src="app.js?v=ink38" type="module"></script>
+    <script src="app.js?v=ink39" type="module"></script>
   </body>
 </html>

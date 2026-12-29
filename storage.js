@@ -4,7 +4,8 @@ if (typeof WorkerGlobalScope !== "undefined" && globalThis instanceof WorkerGlob
     "RTCPeerConnection", "importScripts", "Worker", "BroadcastChannel", "caches"])
     try { Object.defineProperty(globalThis, name, { value: undefined }); } catch { /* 外せない物は、通信禁止の札とService Workerが止める。 */ }
 // Keep only summaries in memory while the library is visible.
-export function summaries(database) {
+// 途中で要らなくなったら stop.now を立てる。ノートを開くのを待たせない。
+export function summaries(database, stop) {
   return new Promise((resolve, reject) => {
     const tx = database.transaction("books");
     const cursor = tx.objectStore("books").openCursor();
@@ -13,6 +14,7 @@ export function summaries(database) {
     cursor.onsuccess = () => {
       const item = cursor.result;
       if (!item) return;
+      if (stop?.now) return tx.abort();
       try {
         const b = item.value;
         if (
@@ -38,7 +40,7 @@ export function summaries(database) {
     };
     tx.oncomplete = () =>
       resolve({ rows: rows.sort((a, b) => b.time - a.time), failed });
-    tx.onabort = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || Error("中止"));
   });
 }
 
@@ -58,6 +60,65 @@ export function fileBooks(database, places) {
     }
     tx.onabort = () => reject(tx.error || Error("保存失敗"));
     tx.oncomplete = () => resolve();
+  });
+}
+
+// ノートのゴミ箱。専用のフォルダ名で表し、保存の形は変えない。前の版ではふつうのフォルダに見える。
+export const bin = "ゴミ箱";
+// ゴミ箱のノートを完全に消す。list は [id, 版]。見ていた時から変わっていたら、1冊も消さない。
+// 写真とPDFは、残るノート（そのゴミ箱のページも）が1か所でも使っていれば残す。
+export function purgeBooks(database, list) {
+  return new Promise((resolve, reject) => {
+    const tx = database.transaction(["books", "files"], "readwrite"), store = tx.objectStore("books");
+    const gone = new Map(list), found = new Set(), drop = new Set(), keep = new Set();
+    let unclear = false, failure;
+    const uses = (b, into) => {
+      if (b.pdf) into.add(b.pdf);
+      for (const p of [...b.pages, ...(b.trash || []).map((t) => t.page)])
+        for (const s of p.items) if (s.id) into.add(s.id);
+    };
+    const cursor = store.openCursor();
+    cursor.onsuccess = () => {
+      const item = cursor.result;
+      if (item) {
+        const b = item.value;
+        if (gone.has(item.primaryKey)) {
+          if (b.folder !== bin || b.revision !== gone.get(item.primaryKey)) {
+            failure = new DOMException("ノートが変更されました", "VersionError");
+            return tx.abort();
+          }
+          found.add(item.primaryKey);
+          try { uses(b, drop); } catch { unclear = true; }
+        } else try { uses(b, keep); } catch { unclear = true; }
+        return item.continue();
+      }
+      for (const id of found) store.delete(id);
+      // 読み取れないノートがある時は、使っているかもしれない写真を残す。
+      if (!unclear) for (const id of drop) if (!keep.has(id)) tx.objectStore("files").delete(id);
+    };
+    tx.onabort = () => reject(failure || tx.error || Error("削除失敗"));
+    tx.oncomplete = () => resolve(found.size);
+  });
+}
+
+// ノートを写す。写真とPDFは同じものを使い、容量を増やさない。ノートの中のリンクは写しの中を指す。
+export function copyBooks(database, ids) {
+  return new Promise((resolve, reject) => {
+    const tx = database.transaction("books", "readwrite"), store = tx.objectStore("books"), made = [];
+    for (const id of ids) {
+      const read = store.get(id);
+      read.onsuccess = () => {
+        if (!read.result) return tx.abort();
+        const { trash, stamps, ...b } = read.result, fresh = crypto.randomUUID();
+        const own = (link) => link?.book === id ? { ...link, book: fresh } : link;
+        b.pages = b.pages.map((p) => ({ ...p, ...(Array.isArray(p.refs) ? { refs: p.refs.map(own) } : {}),
+          items: p.items.map((s) => s.link ? { ...s, link: own(s.link) } : s) }));
+        store.add({ ...b, id: fresh, title: b.title + "のコピー", time: Date.now() + made.length, revision: crypto.randomUUID() }, fresh);
+        made.push(fresh);
+      };
+    }
+    tx.onabort = () => reject(tx.error || Error("保存失敗"));
+    tx.oncomplete = () => resolve(made);
   });
 }
 
@@ -118,7 +179,7 @@ export function matchesLibrary({ rows, failed }, snapshot) {
 
 // Check and write inside the same transaction. A different tab may have saved
 // since this editor opened. Keep both versions in that case.
-// revision は、これから書く版の名前。late は、返事が届かなかった自分の保存の版。それが入っていても別の画面の変更とは見なさない。
+// revision は、これから書く版の名前。late は、返事が届かなかった自分の保存の版（いくつか）。それが入っていても別の画面の変更とは見なさない。
 export function commitBook(database, book, attachment, ink, revision = crypto.randomUUID(), late) {
   return new Promise((resolve, reject) => {
     const tx = database.transaction(
@@ -135,14 +196,29 @@ export function commitBook(database, book, attachment, ink, revision = crypto.ra
         const old = read.result;
         const conflict =
           old && (old.revision !== book.revision || old.time !== book.time) &&
-          !(late && old.revision === late);
+          !(late && old.revision && late.includes(old.revision));
         // 読み出した版が一致する時だけ、同じ取引内で末尾を置き換える。
         // 不一致・未作成なら書かずに終了し、画面側で全冊の競合判定をやり直す。
         if (ink) {
-          if (!old || conflict || old.id !== book.id || old.pages.length !== ink.count ||
-              !ink.changes.length) return;
-          for (const {index, pageId, size, start, items} of ink.changes) {
+          const {insert} = ink;
+          if (!old || conflict || old.id !== book.id || old.pages.length !== ink.count - (insert ? 1 : 0) ||
+              (!ink.changes.length && !insert)) return;
+          // 足したページを先に入れる。続く変更の番号は、入れた後の並びで数える。
+          if (insert) {
+            if (!Number.isInteger(insert.index) || insert.index < 1 || insert.index > old.pages.length ||
+                old.pages[insert.index-1].pageId !== insert.after || !insert.page.pageId ||
+                !Array.isArray(insert.page.items) || old.pages.some(p=>p.pageId===insert.page.pageId)) return;
+            old.pages.splice(insert.index, 0, insert.page);
+          }
+          for (const {index, pageId, size, start, items, page: whole} of ink.changes) {
             const page = old.pages[index];
+            // 消した後などは、そのページだけを丸ごと置き換える。
+            if (whole) {
+              if (!page || page.pageId !== pageId || whole.pageId !== pageId ||
+                  !Array.isArray(whole.items)) return;
+              old.pages[index] = whole;
+              continue;
+            }
             if (!page || page.pageId !== pageId || page.items.length !== size ||
                 !Number.isInteger(start) || start < 0 || start > size || !items.length ||
                 start + items.length < size) return;
@@ -265,11 +341,16 @@ if (typeof DedicatedWorkerGlobalScope !== "undefined" && self instanceof Dedicat
   };
 }
 
-// 筆記による末尾の追加・継続だけを対象にする。消去、整理、手動保存や
-// 離脱時は従来の全冊保存。書き込みはsaverが常に直列化する。
+// 筆記による末尾の追加・継続と、1ページの中だけの変更（消去・移動・取り消しなど）を対象にする。
+// 白いページを1枚足した時も、その1枚だけを裏の処理で書く。
+// ページの整理、手動保存、離脱時は従来の全冊保存。書き込みはsaverが常に直列化する。
+// database は保存先、または保存先を返す関数。関数に true を渡すと、切れた接続を開き直す。
 export function inkSaver(database, book, report) {
-  let worker, disabled = false, whole = false, late;
+  let worker, disabled = false, whole = false, late = [], added = null;
   const changes = new Map();
+  // 保存できたと確かめるまでの変更。閉じられる前の控え（unsaved）に使う。
+  let touched = new Map(), structural = false;
+  const link = (again) => typeof database === "function" ? database(again) : database;
   function close() {
     worker?.terminate();
     worker = null;
@@ -285,7 +366,7 @@ export function inkSaver(database, book, report) {
       };
       const timeout = setTimeout(fallback, 4000);
       try {
-        worker ??= new Worker("./storage.js?v=ink38", {type:"module"});
+        worker ??= new Worker("./storage.js?v=ink39", {type:"module"});
         worker.onerror = worker.onmessageerror = fallback;
         worker.onmessage = ({data}) => {
           clearTimeout(timeout);
@@ -297,55 +378,120 @@ export function inkSaver(database, book, report) {
   }
   function invalidate() {
     whole = true;
+    added = null;
     changes.clear();
   }
   function mark(page, index, added) {
-    if (whole || changes.has(index)) return;
+    touched.set(index, page);
+    if (whole || changes.has(index) || isNew(page)) return;
     const start = page.items.length-1;
     changes.set(index, {page, items:page.items, start, size:added ? start : start+1});
   }
+  function replace(page, index) {
+    touched.set(index, page);
+    if (!whole && !isNew(page)) changes.set(index, {page, replaced:true});
+  }
+  // まだ書いていない足したページは、書く時の中身がそのまま入る。
+  function isNew(page) { return added?.page === page; }
   // 300画を超えると、全冊の複製で画面側が止まり始める。書いている間は裏の処理に任せる。
+  let trouble="";
   async function write(value, automatic) {
     let message;
-    if (automatic && !whole && !disabled && changes.size &&
+    if (automatic && !whole && !disabled && (changes.size || added) &&
         value.pages.concat((value.trash || []).map(t=>t.page)).reduce((n,p)=>n+p.items.length,0)>=300) {
       const {id,time,revision,pages} = value;
-      const tails=[];
-      for (const [index,{page,items,start,size}] of changes) {
+      const tails=[], insert=added && pages[added.index]===added.page && added.index>0 ?
+        {index:added.index,page:added.page,after:pages[added.index-1].pageId} : null;
+      for (const [index,{page,items,start,size,replaced}] of changes) {
+        if (replaced && pages[index] === page) {
+          tails.push({index,pageId:page.pageId,page});
+          continue;
+        }
         if (pages[index] !== page || page.items !== items || start<0) break;
         tails.push({index,pageId:page.pageId,start,size,items:page.items.slice(start)});
       }
-      if (tails.length===changes.size)
-        message={base:{id,time,revision},ink:{count:pages.length,changes:tails},revision:crypto.randomUUID()};
+      if (tails.length===changes.size && !added===!insert)
+        message={base:{id,time,revision},ink:{count:pages.length,changes:tails,...(insert ? {insert} : {})},revision:crypto.randomUUID()};
     }
     changes.clear();
+    added=null;
     whole=false;
     try {
       if (message) {
         // 裏で保存が済んでいて、返事だけが間に合わないことがある。次の保存が成功するまで覚えておく。
-        late=message.revision;
+        late.push(message.revision);
         const result=await send(message);
         if (result?.failed) throw Error("保存失敗");
         if (result?.meta?.id === message.base.id && result.meta.revision && result.meta.time) {
-          late=undefined;
+          late=[];
           return result;
         }
       }
-      const stored=await commitBook(database,value,null,null,undefined,late);
-      late=undefined;
+      // 書き込みが済んだ後に接続が切れ、返事だけが無いこともある。やり直す時に自分の保存と見分ける。
+      const revision=crypto.randomUUID(), known=late.slice();
+      late.push(revision);
+      const commit=async (again,past)=>{
+        const live=link(again);
+        return commitBook(typeof live?.then==="function" ? await live : live,value,null,null,revision,past);
+      };
+      let stored;
+      try {
+        stored=await commit(false,known);
+      } catch (error) {
+        // 空きが無い時と、書けない中身の時は、開き直しても変わらない。
+        if (typeof database!=="function" || ["QuotaExceededError","DataCloneError","DataError"].includes(error?.name)) throw error;
+        stored=await commit(true,late.slice());
+      }
+      late=[];
       return stored;
     } catch (error) {
       invalidate();
+      trouble=error?.name || "Error";
       throw error;
     }
   }
-  const queue=saver(book,write,report);
+  const queue=saver(book,write,(state)=>{
+    if (state==="saved") {
+      touched=new Map();
+      structural=false;
+      trouble="";
+    }
+    report(state);
+  });
   return {
     close, invalidate, flush:queue.flush,
     get dirty(){return queue.dirty;},
+    // 保存できていない時の、最後の失敗の種類。
+    get trouble(){return trouble;},
     progress(page,index,added=false){mark(page,index,added); queue.progress();},
     lift(page,index){mark(page,index,false); queue.edit(300);},
-    edit(delay){invalidate(); return queue.edit(delay);}
+    edit(delay){structural=true; invalidate(); return queue.edit(delay);},
+    // 今あるページの後ろに1枚足した。まだ書いていない変更の番号は、入れた後の並びに直す。
+    insert(page,index){
+      if (whole || added || book.pages[index]!==page || !index) return this.edit();
+      structural=true;
+      const later=[...changes].map(([i,change])=>[i<index ? i : i+1,change]);
+      changes.clear();
+      for (const [i,change] of later) changes.set(i,change);
+      added={page,index};
+      return queue.edit(30);
+    },
+    // 1ページの中だけの変更。replace は保存の予約をせず、次の保存でページごと書くことだけを決める。
+    replace,
+    touch(delay,...sheets){
+      const at=sheets.map(page=>book.pages.indexOf(page));
+      if (at.includes(-1)) return this.edit(delay);
+      sheets.forEach((page,i)=>replace(page,at[i]));
+      return queue.edit(delay || 30);
+    },
+    // まだ保存できたと確かめていない中身。ページの並びも変えた時は、1冊全部。
+    unsaved(){
+      if (!queue.dirty) return null;
+      const {id,time,revision,title,pages}=book;
+      const base={id,time,revision,late:late.slice(),title};
+      if (structural) return {...base,book};
+      return {...base,pages:[...touched].filter(([i,page])=>pages[i]===page).map(([index,page])=>({index,page}))};
+    }
   };
 }
 

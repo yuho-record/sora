@@ -1,12 +1,12 @@
-import { strokePaths, landing, landingView, landingWait, entryTip, batchPressure, pageSize, paperColors, paperTone, dotStep, cropOf, imageFrame, drawPhoto, tidyShape, denseLine } from "./ink.js?v=ink38";
+import { strokePaths, landing, landingView, landingWait, entryTip, batchPressure, pageSize, paperColors, paperTone, dotStep, cropOf, imageFrame, drawPhoto, tidyShape, denseLine } from "./ink.js?v=ink39";
 import { addRef, keepStamp,
   summaries,
   commitBook,
   commitTransfer,
   inkSaver,
   editions,
-  matchesLibrary, fileBooks } from "./storage.js?v=ink38";
-const backup = () => import("./backup.js?v=ink38");
+  matchesLibrary, fileBooks, bin, purgeBooks, copyBooks } from "./storage.js?v=ink39";
+const backup = () => import("./backup.js?v=ink39");
 const $ = (id) => document.getElementById(id);
 // 2画面の時は、使っている側の面を指す。
 let desk = $("desk"),
@@ -50,7 +50,7 @@ function finerInput() {
   function measure() {
     // 画面に対する割合の単位は、倍率のかけ方がブラウザの版で違う。実際の寸法で置き換える。
     const w = innerWidth / unit / 100, h = innerHeight / unit / 100;
-    sizes.textContent = `html{-webkit-text-size-adjust:${textAdjust}}main{padding:${5 * h}px 5%}
+    sizes.textContent = `html{-webkit-text-size-adjust:${textAdjust}}main{padding:18px 5% ${5 * h}px}
       dialog{max-height:${92 * h}px}#lassoMenu{max-width:${100 * w - 24}px}
       #overviewDialog,#trashDialog{width:${Math.min(920, 94 * w)}px;height:${Math.min(840, 88 * h)}px}
       #modal:has(#paperOptions:not([hidden])){width:${Math.min(438, 95 * w)}px;max-height:${94 * h}px}`;
@@ -119,9 +119,76 @@ const request = indexedDB.open("sora-notes", 1);
 request.onupgradeneeded = () => {
   for (const s of ["books", "files"]) request.result.createObjectStore(s);
 };
-function db(store, key, value) {
+// 保存先との接続。iPadのSafariは、裏にいる間などに接続を切ることがある（WebKit 197050・273827）。
+// 切れたまま使うと何度やっても保存できないので、開き直す。開き直せない時は unlinked が true になる。
+let database = null, reopening = null, broken = false, unlinked = false, retired = false;
+function adopt(next) {
+  database = next;
+  broken = unlinked = false;
+  next.onclose = () => {
+    if (database !== next || retired) return;
+    broken = true;
+    if (!document.hidden) reopen().catch(() => {});
+  };
+  next.onversionchange = () => {
+    next.close();
+    if (database !== next) return;
+    retired = broken = true;
+    writable(false);
+    libraryError("保存場所が更新されました。再読み込みしてください。");
+  };
+}
+function reopen() {
+  if (retired) return Promise.reject(Error("保存場所の更新"));
+  return reopening ||= new Promise((resolve, reject) => {
+    let late = false;
+    const again = indexedDB.open("sora-notes", 1);
+    // 返事が来ないまま待ち続けない。
+    const timer = setTimeout(() => { late = true; reject(Error("保存場所の応答なし")); }, 4000);
+    again.onupgradeneeded = () => {
+      for (const s of ["books", "files"]) again.result.createObjectStore(s);
+    };
+    again.onerror = () => { clearTimeout(timer); reject(again.error); };
+    again.onsuccess = () => {
+      clearTimeout(timer);
+      if (late) return again.result.close();
+      const old = database;
+      adopt(again.result);
+      try { old?.close(); } catch {}
+      resolve(database);
+    };
+  }).catch((error) => {
+    unlinked = true;
+    throw error;
+  }).finally(() => { reopening = null; });
+}
+// 保存の係に渡す。again は、書けなかったので開き直してほしい時。
+const linked = (again) => again || broken ? reopen() : database;
+// 読み書きの前に、接続が生きているかを確かめる。切れていたら開き直してから返す。
+async function steadyLink() {
+  if (!broken) try {
+    await new Promise((resolve, reject) => {
+      const tx = database.transaction("books"), timer = setTimeout(() => reject(Error("応答なし")), 4000);
+      tx.objectStore("books").getKey("");
+      tx.oncomplete = () => { clearTimeout(timer); resolve(); };
+      tx.onabort = () => { clearTimeout(timer); reject(tx.error); };
+    });
+    return database;
+  } catch {}
+  return reopen();
+}
+async function db(store, key, value) {
+  try {
+    return await dbOnce(linked(), store, key, value);
+  } catch (error) {
+    if (error?.name === "QuotaExceededError") throw error;
+    return dbOnce(reopen(), store, key, value);
+  }
+}
+async function dbOnce(link, store, key, value) {
+  const from = await link;
   return new Promise((resolve, reject) => {
-    const tx = request.result.transaction(
+    const tx = from.transaction(
         store,
         value ? "readwrite" : "readonly",
       ),
@@ -142,17 +209,16 @@ function libraryError(message) {
 }
 $("retryLibrary").onclick = () => location.reload();
 function writable(enabled) {
-  for (const key of ["new", "restore", "pdf", "backupAll"])
+  for (const key of ["new", "quick", "restore", "pdf", "backupAll"])
     $(key).disabled = !enabled;
 }
 writable(false);
-request.onsuccess = () => {
-  request.result.onversionchange = () => {
-    request.result.close();
-    writable(false);
-    libraryError("保存場所が更新されました。再読み込みしてください。");
-  };
-  library();
+request.onsuccess = async () => {
+  adopt(request.result);
+  // 控えが残っている時だけ、ノートへ戻してから一覧を出す。開いた後に戻すと、書いている内容と食い違う。
+  const count = await useSpare().catch(() => 0);
+  await library(!count);
+  if (count) shelfNote("前に閉じた時に保存が終わっていなかった" + count + "冊を、書いた所まで戻しました。");
 };
 request.onerror = () =>
   libraryError("保存場所を開けません。ノートの有無は未確認です。");
@@ -167,7 +233,34 @@ let book,
   writer,
   loading = false;
 const uid = () => crypto.randomUUID();
-async function library() {
+// 前に確かめた一覧（題名・枚数・日付・フォルダ・版だけ）を端末に覚えておき、先に出す。中身を全部読んで照合し、違えば出し直す。
+const listKey = "sora.list.v1";
+let checking = null;
+function knownRows() {
+  try {
+    const rows = JSON.parse(localStorage.getItem(listKey));
+    return Array.isArray(rows) && rows.length && rows.every((row) => row && typeof row.id === "string" &&
+      typeof row.title === "string" && Number.isInteger(row.count) && Number.isFinite(row.time)) ? rows : null;
+  } catch { return null; }
+}
+function keepRows(rows) {
+  try { localStorage.setItem(listKey, JSON.stringify(rows)); } catch {}
+}
+// 書き終えたノートの行だけを新しくする。
+function renewRow(b) {
+  const rows = knownRows();
+  if (!rows) return;
+  const row = { id: b.id, title: b.title, count: b.pages.length, time: b.time || 0, revision: b.revision,
+    ...(b.folder ? { folder: b.folder } : {}), ...(b.stamps === true ? { stamps: true } : {}) };
+  keepRows([row, ...rows.filter((old) => old.id !== b.id)].sort((x, y) => y.time - x.time));
+}
+function stopChecking() {
+  if (checking) checking.now = true;
+  checking = null;
+}
+async function library(quick = false) {
+  stopChecking();
+  const own = checking = { now: false };
   $("backupStatus").hidden = true;
   $("editor").hidden = true;
   closeStamps();
@@ -183,10 +276,23 @@ async function library() {
   shelfNote("");
   $("libraryInfo").textContent = "読み込み中…";
   $("retryLibrary").hidden = true;
+  const known = quick && knownRows();
+  if (known) {
+    writable(true);
+    showRows(known);
+    $("libraryInfo").textContent = outside(known) + "冊 ・ 確かめています…";
+    // 先に画面へ出してから照合を始める。
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    if (own.now) return;
+  }
   let result;
   try {
-    result = await summaries(request.result);
+    result = await summaries(await steadyLink(), own);
+    if (own.now) return;
+    checking = null;
   } catch {
+    if (own.now) return;
+    checking = null;
     libraryError(
       "ノート一覧を読み取れません。保存状況の確認をお試しください。",
     );
@@ -194,6 +300,7 @@ async function library() {
   }
   writable(true);
   const { rows, failed } = result;
+  if (!failed) keepRows(rows);
   showBackupStatus(result);
   if (failed)
     libraryError(
@@ -204,26 +311,45 @@ async function library() {
     );
   else
     $("libraryInfo").textContent = rows.length
-      ? rows.length + "冊 ・ この端末内に保存"
+      ? outside(rows) + "冊 ・ この端末内に保存"
       : "この保存場所にはまだノートがありません。";
 
+  if (!known || JSON.stringify(known) !== JSON.stringify(rows)) showRows(rows);
+}
+// 一覧の並び。選んだ順は、この端末の設定にだけ残す。題名順では「第2回」を「第10回」より前に置く。
+const orderKey = "sora.order.v1";
+try { if (localStorage.getItem(orderKey) === "title") $("order").value = "title"; } catch {}
+const inOrder = (rows) => $("order").value !== "title" ? rows
+  : [...rows].sort((a, b) => a.title.localeCompare(b.title, "ja", { numeric: true }) || b.time - a.time);
+$("order").onchange = () => {
+  try { localStorage.setItem(orderKey, $("order").value); } catch {}
+  // 作り直さずに並べ替え、描いた表紙と選んだノートを残す。
+  const cardOf = new Map([...cards].map(([el, row]) => [row, el])), rows = [...cards.values()].sort((a, b) => b.time - a.time);
+  $("grid").append(...inOrder(rows).map((row) => cardOf.get(row)));
+};
+const outside = (rows) => rows.filter((row) => row.folder !== bin).length;
+function showRows(rows) {
+  const grid = $("grid"), scrolled = $("home").scrollTop;
+  stopCovers();
+  cards = new Map();
+  grid.replaceChildren();
   const add = document.createElement("button");
   add.className = "book empty";
   add.innerHTML =
     '<strong><i data-lucide="plus"></i>新規ノート</strong><small>無地・5mmドット ・ A4 横・縦</small>';
   add.onclick = create;
   grid.append(add);
-  for (const b of rows) {
+  for (const b of inOrder(rows)) {
     const el = document.createElement("button");
     el.className = "book";
     el.innerHTML = '<span class="cover" aria-hidden="true"></span><strong></strong><small></small>';
     el.querySelector("strong").textContent = b.title;
     el.lastChild.textContent =
       b.count + "ページ ・ " + new Date(b.time).toLocaleDateString("ja-JP");
-    if (b.folder) el.lastChild.append(" ・ " + b.folder);
+    if (b.folder && b.folder !== bin) el.lastChild.append(" ・ " + b.folder);
     if (b.stamps) el.lastChild.append(" ・ 登録したスタンプ");
     el.onclick = () => {
-      if (!sorting) return openBook(b);
+      if (!sorting && shelf !== bin) return openBook(b);
       if (filing || naming) return;
       if (!chosenBooks.delete(b.id)) chosenBooks.add(b.id);
       showSorting();
@@ -231,16 +357,19 @@ async function library() {
     cards.set(el, b);
     grid.append(el);
   }
-  $("find").hidden = rows.length < 2;
+  $("find").hidden = $("order").hidden = rows.length < 2;
   if (rows.length < 2) $("find").value = "";
+  chosenBooks = new Set([...chosenBooks].filter((id) => rows.some((row) => row.id === id)));
   showFolders();
   lucide.createIcons();
+  $("home").scrollTop = scrolled;
   startCovers();
 }
 // 一覧に、それぞれのノートの1枚目を小さく出す。題名を先に出し、見えている分だけを後から1つずつ描く。
 // 描いた絵は、ノートの版が同じ間だけこの画面で使い回す。保存はしない。
 const coverKept = new Map(), coverMost = 48;
 let covers = null;
+let justClosed = null;
 function stopCovers() {
   if (!covers) return;
   covers.closed = true;
@@ -283,7 +412,7 @@ function startCovers(shownCards = cards, root = $("home")) {
       const row = shownCards.get(el), job = own.job = { stopped: false, doc: null }, dots = document.createElement("canvas");
       dots.width = 0;
       try {
-        const b = await db("books", row.id), sheet = b?.pages[0];
+        const b = justClosed?.id === row.id && justClosed.key === keyOf(row) ? justClosed : await db("books", row.id), sheet = b?.pages[0];
         if (!sheet) throw Error();
         if (!job.stopped && sheet.num && b.pdf) job.doc = await pdf(await db("files", b.pdf), true);
         const canvas = job.stopped ? null : await thumbnail(sheet, job, dots, 420, 280);
@@ -328,7 +457,9 @@ function findBooks() {
   for (const el of $("grid").children) {
     const row = cards.get(el), text = plain(el.querySelector("strong").textContent);
     // 探す時はフォルダに関係なく全部から。探している間と整理の間は「新規ノート」も隠す。
-    el.hidden = !row ? words.length > 0 || sorting
+    // ゴミ箱のノートは、ゴミ箱を開いた時だけ出す。
+    el.hidden = !row ? words.length > 0 || sorting || shelf === bin
+      : (row.folder === bin) !== (shelf === bin) ? true
       : words.length ? !words.every((w) => text.includes(w)) : shelf !== null && (row.folder || "") !== shelf;
     if (!el.hidden) n++;
   }
@@ -337,10 +468,11 @@ function findBooks() {
 // フォルダはノートごとの名前だけで表す。入れるノートが無くなると、フォルダも消える。
 // shelf は見ている所。null は全部、"" はフォルダなし。
 let cards = new Map(), shelf = null, sorting = false, chosenBooks = new Set(), naming = null, unfile = null, filing = false;
-const folderNames = () => [...new Set([...cards.values()].map((row) => row.folder).filter(Boolean))].sort((a, b) => a.localeCompare(b, "ja"));
+const folderNames = () => [...new Set([...cards.values()].map((row) => row.folder).filter((name) => name && name !== bin))].sort((a, b) => a.localeCompare(b, "ja"));
 function showFolders() {
-  const names = folderNames(), rows = [...cards.values()];
-  if (shelf && !names.includes(shelf) || shelf === "" && !names.length) shelf = null;
+  const names = folderNames(), all = [...cards.values()], rows = all.filter((row) => row.folder !== bin), binned = all.length - rows.length;
+  if (shelf === bin) sorting = false;
+  if (shelf && !names.includes(shelf) && !(shelf === bin && binned) || shelf === "" && !names.length) shelf = null;
   const chip = (label, value, count) => {
     const b = document.createElement("button");
     b.textContent = label + " " + count;
@@ -356,7 +488,7 @@ function showFolders() {
   };
   const organize = document.createElement("button");
   organize.id = "sortBooks";
-  organize.textContent = sorting ? "完了" : "フォルダに分ける";
+  organize.textContent = sorting ? "完了" : "整理";
   organize.setAttribute("aria-pressed", String(sorting));
   organize.onclick = () => {
     if (filing) return;
@@ -367,11 +499,12 @@ function showFolders() {
     shelfNote("");
     showFolders();
   };
-  $("folders").hidden = !rows.length;
-  $("folders").replaceChildren(...(names.length ? [chip("すべて", null, rows.length),
+  $("folders").hidden = !all.length;
+  organize.hidden = shelf === bin || !rows.length;
+  $("folders").replaceChildren(...(names.length || binned ? [chip("すべて", null, rows.length)] : []), ...(names.length ? [
     ...names.map((name) => chip(name, name, rows.filter((row) => row.folder === name).length)),
-    chip("フォルダなし", "", rows.filter((row) => !row.folder).length)] : []), organize);
-  $("shelfTools").hidden = !sorting;
+    chip("フォルダなし", "", rows.filter((row) => !row.folder).length)] : []), ...(binned ? [chip("ゴミ箱", bin, binned)] : []), organize);
+  $("shelfTools").hidden = !sorting && shelf !== bin;
   const to = $("shelfTo"), old = to.value;
   to.replaceChildren(new Option("移す先を選ぶ", ""), ...names.map((name) => new Option(name, "=" + name)),
     new Option("新しいフォルダ…", "+"), ...(names.length ? [new Option("フォルダから出す", "-")] : []));
@@ -381,17 +514,22 @@ function showFolders() {
 }
 function showSorting() {
   for (const [el, row] of cards) {
-    if (sorting) el.setAttribute("aria-pressed", String(chosenBooks.has(row.id)));
+    if (sorting || shelf === bin) el.setAttribute("aria-pressed", String(chosenBooks.has(row.id)));
     else el.removeAttribute("aria-pressed");
   }
   const renaming = naming === "rename", fresh = $("shelfTo").value === "+";
   $("shelfCount").textContent = renaming ? "「" + shelf + "」の新しい名前"
     : chosenBooks.size ? chosenBooks.size + "冊を選択中" : "ノートを選んでください";
-  $("shelfTo").hidden = renaming;
-  $("shelfName").hidden = !renaming && !fresh;
+  const inBin = shelf === bin, none = !chosenBooks.size;
+  $("shelfMove").hidden = inBin;
+  $("shelfCopy").hidden = $("shelfBin").hidden = inBin || renaming;
+  $("shelfCopy").disabled = $("shelfBin").disabled = $("binBack").disabled = $("binPurge").disabled = none;
+  $("binAll").hidden = $("binBack").hidden = $("binPurge").hidden = !inBin;
+  $("shelfTo").hidden = renaming || inBin;
+  $("shelfName").hidden = inBin || !renaming && !fresh;
   $("shelfMove").textContent = renaming ? "決定" : "移す";
   $("shelfMove").disabled = !renaming && (!chosenBooks.size || !$("shelfTo").value);
-  $("shelfRename").hidden = $("shelfDissolve").hidden = !shelf;
+  $("shelfRename").hidden = $("shelfDissolve").hidden = !shelf || inBin;
   $("shelfRename").textContent = renaming ? "やめる" : "名前を変える";
 }
 function shelfNote(text, undo = null) {
@@ -407,7 +545,7 @@ async function fileInto(places, text, undoing = false) {
   filing = true;
   $("home").inert = true;
   try {
-    await fileBooks(request.result, places);
+    await fileBooks(await steadyLink(), places);
     chosenBooks.clear();
     naming = null;
     $("shelfName").value = "";
@@ -429,6 +567,7 @@ $("shelfMove").onclick = () => {
   const to = $("shelfTo").value, typed = $("shelfName").value.trim();
   if (naming === "rename") {
     if (!typed) return shelfNote("名前を入れてください。");
+    if (typed === bin) return shelfNote("「ゴミ箱」はフォルダの名前に使えません。");
     if (typed !== shelf && folderNames().includes(typed)) return shelfNote("同じ名前のフォルダがあります。");
     const from = shelf, places = new Map([...cards.values()].filter((row) => row.folder === from).map((row) => [row.id, typed]));
     shelf = typed;
@@ -436,6 +575,7 @@ $("shelfMove").onclick = () => {
   }
   const name = to === "+" ? typed : to === "-" ? "" : to.slice(1);
   if (to === "+" && !name) return shelfNote("名前を入れてください。");
+  if (name === bin) return shelfNote("「ゴミ箱」はフォルダの名前に使えません。");
   fileInto(new Map([...chosenBooks].map((id) => [id, name])),
     chosenBooks.size + "冊を" + (name ? "「" + name + "」に移しました。" : "フォルダから出しました。"));
 };
@@ -453,6 +593,65 @@ $("shelfRename").onclick = () => {
 };
 $("shelfDissolve").onclick = () => fileInto(new Map([...cards.values()].filter((row) => row.folder === shelf).map((row) => [row.id, ""])),
   "「" + shelf + "」をなくしました。ノートは残っています。");
+// 前にいたフォルダは、この端末の設定にだけ残す。分からなくなったら、フォルダなしに戻す。
+const binKey = "sora.bin.v1";
+function binPlaces() {
+  try {
+    const kept = JSON.parse(localStorage.getItem(binKey));
+    return kept && typeof kept === "object" && !Array.isArray(kept) ? kept : {};
+  } catch { return {}; }
+}
+$("shelfBin").onclick = () => {
+  const places = binPlaces();
+  for (const row of cards.values()) if (chosenBooks.has(row.id)) {
+    if (row.folder) places[row.id] = row.folder;
+    else delete places[row.id];
+  }
+  try { localStorage.setItem(binKey, JSON.stringify(places)); } catch {}
+  fileInto(new Map([...chosenBooks].map((id) => [id, bin])), chosenBooks.size + "冊をゴミ箱に入れました。自動では消えません。");
+};
+$("binAll").onclick = () => {
+  const ids = [...cards.values()].filter((row) => row.folder === bin).map((row) => row.id);
+  chosenBooks = new Set(chosenBooks.size === ids.length ? [] : ids);
+  showSorting();
+};
+$("binBack").onclick = () => {
+  const places = binPlaces();
+  fileInto(new Map([...chosenBooks].map((id) => [id, typeof places[id] === "string" ? places[id] : ""])), chosenBooks.size + "冊を元の場所に戻しました。");
+};
+$("binPurge").onclick = async () => {
+  if (filing) return;
+  if (clip || cutPage || awayCut) return shelfNote("コピーかカットを解除してから削除してください。");
+  const rows = [...cards.values()].filter((row) => chosenBooks.has(row.id));
+  if (!rows.length || !confirm((rows.length === 1 ? "「" + rows[0].title + "」" : rows.length + "冊") + "を完全に削除します。元には戻せません。よいですか？")) return;
+  filing = true;
+  $("home").inert = true;
+  let text;
+  try {
+    text = (await purgeBooks(await steadyLink(), rows.map((row) => [row.id, row.revision]))) + "冊を完全に削除しました。";
+    chosenBooks.clear();
+  } catch (error) {
+    text = error?.name === "VersionError" ? "ノートが変わっていたため、削除を中止しました。" : "削除できませんでした。ノートは残っています。";
+  }
+  await library();
+  shelfNote(text);
+  filing = false;
+  $("home").inert = false;
+};
+$("shelfCopy").onclick = async () => {
+  if (filing || !chosenBooks.size) return;
+  filing = true;
+  $("home").inert = true;
+  let text;
+  try {
+    text = (await copyBooks(await steadyLink(), [...chosenBooks])).length + "冊を複製しました。";
+    chosenBooks.clear();
+  } catch { text = "複製できませんでした。元のノートはそのままです。"; }
+  await library();
+  shelfNote(text);
+  filing = false;
+  $("home").inert = false;
+};
 $("shelfUndo").onclick = () => fileInto(unfile, "元に戻しました。", true);
 $("find").oninput = findBooks;
 const receiptKey = "sora.checkedZip.v1";
@@ -471,7 +670,17 @@ function showBackupStatus(result) {
     ? "全冊のZIPを確認済み ・ " + new Date(receipt.date).toLocaleString("ja-JP")
     : deferred
       ? "全冊のZIPは未確認です。"
-      : "最新の全冊ZIPは未確認です。「一括保存」で端末外にも控えを残しましょう。";
+      : lateBackup(result.rows, receipt);
+}
+// 前に確かめたZIPから、何冊が変わったか。控えを取り直すかを自分で決められるようにする。
+function lateBackup(rows, receipt) {
+  if (!Array.isArray(receipt?.editions) || !Number.isFinite(receipt.date))
+    return "最新の全冊ZIPは未確認です。「一括保存」で端末外にも控えを残しましょう。";
+  const kept = new Set(receipt.editions), changed = editions(rows).filter((v) => !kept.has(v)).length;
+  const days = Math.floor((Date.now() - receipt.date) / 86400000);
+  return "最新の全冊ZIPは未確認です。前に確かめたのは" + new Date(receipt.date).toLocaleDateString("ja-JP", { month: "numeric", day: "numeric" }) +
+    (days > 0 ? "（" + days + "日前）" : "") + "。" +
+    (changed ? "その後に増えたか変わったのは" + changed + "冊です。" : "その後に減ったノートがあります。");
 }
 $("later").onclick = () => {
   deferred = true;
@@ -493,7 +702,7 @@ $("checkZip").onclick = () =>
         "点。ZIPの破損検査を通過しました。\n";
       let current;
       try {
-        current = await summaries(request.result);
+        current = await summaries(await steadyLink());
       } catch {
         notice.textContent =
           summary + "端末の一覧を読み取れず、照合できませんでした。";
@@ -573,11 +782,65 @@ function ask(label, options, name, sheet, editing = false) {
     $("modal").showModal();
   });
 }
+// 前に選んだ台紙を、この端末の設定に覚える。
+const sheetKey = "sora.sheet.v1";
+function lastSheet() {
+  try {
+    const kept = JSON.parse(localStorage.getItem(sheetKey));
+    if (kept && typeof kept === "object") return { dots: kept.dots !== false,
+      ...(kept.portrait === true ? { portrait: true } : {}),
+      ...(typeof kept.tone === "string" && Object.hasOwn(paperColors, kept.tone) && kept.tone !== "white" ? { tone: kept.tone } : {}) };
+  } catch {}
+  return { dots: true };
+}
+const memoTitle = (now = new Date()) =>
+  now.getMonth() + 1 + "/" + now.getDate() + " " + now.getHours() + ":" + String(now.getMinutes()).padStart(2, "0") + "のメモ";
+// 題名を付けなかった時は、日付と時刻を題名にする。後から一覧で見分けられる。
 async function create() {
-  const choice = await ask("新規ノート", [], "", { dots: true });
+  $("title").placeholder = memoTitle();
+  const choice = await ask("新規ノート", [], "", lastSheet());
+  const named = $("title").value.trim(), stamp = $("title").placeholder;
+  $("title").placeholder = "ノート名";
   if (!choice) return;
-  const [title, settings] = choice;
-  await openBook({ id: uid(), title, ...(shelf ? { folder: shelf } : {}), pages: [{ ...settings, pageId: uid(), items: [] }] }, true);
+  try { localStorage.setItem(sheetKey, JSON.stringify(choice[1])); } catch {}
+  await beginNote(named || stamp, choice[1]);
+}
+// 窓を出さずに、前と同じ台紙ですぐ書き始める。
+// 何も書かずに閉じたメモが残っていたら、それを今の題名で使い、白いノートを増やさない。
+const quickKey = "sora.quick.v1";
+let quickly = false;
+$("quick").onclick = async () => {
+  if (quickly) return;
+  quickly = true;
+  try {
+    const title = memoTitle(), sheet = lastSheet(), blank = await blankMemo(sheet);
+    if (!blank) {
+      const id = await beginNote(title, sheet);
+      try { localStorage.setItem(quickKey, JSON.stringify([id, title])); } catch {}
+      return;
+    }
+    await openBook(blank);
+    if (book?.id !== blank.id || $("editor").hidden || book.title === title) return;
+    $("name").textContent = book.title = title;
+    showBars();
+    save();
+    try { localStorage.setItem(quickKey, JSON.stringify([book.id, title])); } catch {}
+  } finally { quickly = false; }
+};
+// 前の「すぐ書く」のノートが、題名も台紙もフォルダもそのままで、まだ白い時だけ返す。
+async function blankMemo(sheet) {
+  try {
+    const [id, title] = JSON.parse(localStorage.getItem(quickKey)), row = [...cards.values()].find((v) => v.id === id);
+    if (!row || row.title !== title || row.count !== 1 || (row.folder || "") !== (shelf && shelf !== bin ? shelf : "")) return null;
+    const b = await db("books", id), [{ pageId, items, ...rest }] = b.pages;
+    return b.title === title && b.pages.length === 1 && !b.pdf && !b.trash?.length && !items.length &&
+      Object.keys(rest).length === Object.keys(sheet).length && Object.keys(sheet).every((k) => rest[k] === sheet[k]) ? b : null;
+  } catch { return null; }
+}
+async function beginNote(title, settings) {
+  const id = uid();
+  await openBook({ id, title, ...(shelf && shelf !== bin ? { folder: shelf } : {}), pages: [{ ...settings, pageId: uid(), items: [] }] }, true);
+  return id;
 }
 $("new").onclick = create;
 function pick(accept, fn) {
@@ -632,7 +895,7 @@ $("pdf").onclick = () =>
       const note = {
         id: uid(),
         title: a[0],
-        ...(shelf ? { folder: shelf } : {}),
+        ...(shelf && shelf !== bin ? { folder: shelf } : {}),
         pdf: key,
         pages: Array.from({ length: d.numPages }, (_, i) => ({
           ...blank(a[1] === 2),
@@ -641,7 +904,7 @@ $("pdf").onclick = () =>
         })),
       };
       try {
-        const { meta } = await commitBook(request.result, note, {
+        const { meta } = await commitBook(await steadyLink(), note, {
           id: key,
           blob: f,
         });
@@ -657,8 +920,11 @@ $("pdf").onclick = () =>
 function save() {
   return writer.edit();
 }
-const makeWriter = (b) => inkSaver(request.result, b, (state) => savedState(state, b));
+// 開いているページ（と sheets）の中だけの変更。ノート全体は書き直さない。
+const savePage = (...sheets) => writer.touch(0, page, ...sheets);
+const makeWriter = (b) => inkSaver(linked, b, (state) => savedState(state, b));
 function savedState(state, b = book) {
+  showNext();
   if (state === "conflict") {
     if (b === book) $("name").textContent = b.title;
     showBars();
@@ -667,9 +933,101 @@ function savedState(state, b = book) {
     );
     return;
   }
+  // 自動でやり直している間は「未保存・再試行」を出したままにし、押せるようにしておく。
+  if (state === "saving" && retrying && b && saveStates.get(b) === "failed") return;
   if (b) saveStates.set(b, state);
+  if (state === "failed") planRetry();
+  else if (state === "saved" && !dirtyWriters().length) {
+    dropSpare();
+    retries = 0;
+  }
   showSaved();
   planVisit();
+}
+const dirtyWriters = () => [...new Set([writer, rest?.writer])].filter((w) => w?.dirty);
+// 保存に失敗したら、押されなくても間を空けてやり直す。
+let retryTimer = 0, retries = 0, retrying = false;
+function planRetry() {
+  clearTimeout(retryTimer);
+  retryTimer = setTimeout(retrySave, [2000, 5000, 15000, 30000][Math.min(retries++, 3)]);
+}
+async function retrySave() {
+  clearTimeout(retryTimer);
+  if (document.hidden) return;
+  // 書いている途中は、線の動きを優先して待つ。
+  if (stroke) return planRetry();
+  retrying = true;
+  try { for (const w of dirtyWriters()) await w.flush(); }
+  finally { retrying = false; }
+}
+// 保存が済む前に画面を閉じられた時のための控え。保存できていない中身だけを、この端末の別の場所に短い間だけ置く。
+// 次に開いた時にノートへ戻して消す。保存が済めばすぐ消す。サーバーには送らない。
+const spareKey = "sora.unsaved.v1";
+let spareKept = false;
+function keepSpare() {
+  const books = dirtyWriters().map((w) => w.unsaved()).filter(Boolean);
+  if (!books.length) return true;
+  let points = 0;
+  for (const b of books) for (const p of b.book ? b.book.pages : b.pages.map((v) => v.page))
+    for (const s of p.items) points += s.pts?.length || 1;
+  // 大き過ぎる控えで画面を止めない。端末の上限は約500万文字。
+  if (points > 2e5) return false;
+  try {
+    const text = JSON.stringify({ time: Date.now(), books });
+    if (text.length > 4.5e6) return false;
+    localStorage.setItem(spareKey, text);
+    sessionStorage.setItem(spareKey, "1");
+    return spareKept = true;
+  } catch { return false; }
+}
+function dropSpare() {
+  if (!spareKept) return;
+  spareKept = false;
+  try {
+    localStorage.removeItem(spareKey);
+    sessionStorage.removeItem(spareKey);
+  } catch {}
+}
+// 前の画面が残した控えをノートへ戻す。戻せた冊数を返す。元のノートが別に変わっていたら、競合コピーとして両方残す。
+async function useSpare() {
+  let kept, own;
+  try {
+    kept = JSON.parse(localStorage.getItem(spareKey));
+    own = sessionStorage.getItem(spareKey);
+  } catch { return 0; }
+  if (!kept || !Array.isArray(kept.books)) return 0;
+  // 別の画面がまだ保存の途中かもしれない。4秒たっても残っている控えだけを使う。
+  const age = Date.now() - kept.time;
+  if (!own && age >= 0 && age < 4000) {
+    await new Promise((resolve) => setTimeout(resolve, 4000 - age));
+    if (!localStorage.getItem(spareKey)) return 0;
+  }
+  let done = 0;
+  const left = [];
+  for (const b of kept.books) try {
+    const old = await db("books", b.id);
+    let next = b.book;
+    if (!next) {
+      if (!old) throw Error();
+      const pages = old.pages.slice(), extra = [];
+      for (const { index: i, page: sheet } of b.pages) {
+        const at = pages[i]?.pageId === sheet.pageId ? i : pages.findIndex((p) => p.pageId && p.pageId === sheet.pageId);
+        if (at >= 0) pages[at] = sheet;
+        else extra.push(sheet);
+      }
+      next = { ...old, pages: [...pages, ...extra] };
+    }
+    // 同じ中身がもう保存されていたら、何もしない。
+    if (old && JSON.stringify(old.pages) === JSON.stringify(next.pages) && old.title === (b.book?.title ?? old.title)) continue;
+    await commitBook(await steadyLink(), { ...next, id: b.id, title: next.title, time: b.time, revision: b.revision }, null, null, undefined, b.late || []);
+    done++;
+  } catch { left.push(b); }
+  try {
+    if (left.length) localStorage.setItem(spareKey, JSON.stringify({ ...kept, books: left }));
+    else localStorage.removeItem(spareKey);
+    sessionStorage.removeItem(spareKey);
+  } catch {}
+  return done;
 }
 function showSaved() {
   const all = [book, rest?.book].filter(Boolean).map((b) => saveStates.get(b) || "saved");
@@ -684,25 +1042,51 @@ function showSaved() {
   }[state];
   if (status.textContent !== message) status.textContent = message;
 }
-$("status").onclick = () => { for (const w of new Set([writer, rest?.writer])) w?.flush(); };
+// 押したらやり直す。接続を開き直せない時（iPadのSafariで起きる）は、控えを置いてから画面を読み直すと直る。
+$("status").onclick = async () => {
+  for (const w of dirtyWriters()) await w.flush();
+  tellUnsaved();
+};
+function tellUnsaved() {
+  const left = dirtyWriters();
+  if (!left.length) return;
+  if (!unlinked) return alert(left.some((w) => w.trouble === "QuotaExceededError")
+    ? "この端末の空き容量が足りず、保存できていません。\n書いた内容は画面に残っています。\n\nこのノートを閉じずに、写真やほかのアプリを減らして空きを作り、「未保存・再試行」を押してください。"
+    : "まだ保存できていません。書いた内容は画面に残っています。\nこのまま閉じずに、少し待ってから「未保存・再試行」を押してください。");
+  if (!confirm("保存場所につながりません。書いた内容をこの端末に控えてから、画面を開き直します。よいですか？")) return;
+  if (keepSpare()) $("retryLibrary").onclick();
+  else alert("控えが大き過ぎて置けません。このまま閉じずに、上の「PDF」で書き出してください。");
+}
 async function openBook(b, fresh = false, d, at) {
   if (loading || !$("editor").hidden) {
     d?.destroy();
     return;
   }
   loading = true;
+  let gone = false;
   // 検索のキーボードを閉じ、画面の位置を戻してから編集画面を出す。
   document.activeElement?.blur?.();
   $("home").inert = true;
-  // 書く画面では、一覧の絵を描き続けない。
+  // 書く画面では、一覧の絵を描き続けない。照合も止める。
   stopCovers();
+  stopChecking();
+  if (shelf === bin) shelf = null;
   try {
+    justClosed = null;
     if (!fresh) b = await db("books", b.id);
+    if (!b) gone = true;
     if (!b) throw Error();
     doc = d || (b.pdf ? await pdf(await db("files", b.pdf)) : null);
     book = b;
     writer = makeWriter(book);
   } catch {
+    // 前に出した一覧に残っていただけで、別の画面などでもう消されていた時は、一覧を新しくする。
+    if (gone) {
+      loading = false;
+      await library();
+      shelfNote("そのノートは、もうここにありません。一覧を新しくしました。");
+      return;
+    }
     libraryError(
       "このノートを開けません。保存状況の確認からバックアップをお試しください。",
     );
@@ -750,8 +1134,14 @@ $("back").onclick = async () => {
   closeChooser();
   const ok = (await settled(writer)) && (!rest || (await settled(rest.writer)));
   $("editor").inert = false;
-  if (!ok || writer.dirty || rest?.writer.dirty || active !== null) return;
+  if (!ok || writer.dirty || rest?.writer.dirty || active !== null) {
+    // 押しても戻らない理由を伝える。
+    if (!ok) tellUnsaved();
+    return;
+  }
   keepPair();
+  // 表紙を描くために、閉じたノートを丸ごと読み直さなくて済むようにする。
+  justClosed = { id: book.id, key: book.revision + ":" + book.time, pdf: book.pdf, pages: [book.pages[0]] };
   tap = null;
   fingers.clear();
   // 保存済みの版と選択位置だけで元の配置を特定し、冊子全体は解放する。
@@ -774,6 +1164,8 @@ $("back").onclick = async () => {
   $("cutMessage").hidden = !awayCut;
   $("copyMessage").hidden = !!awayCut;
   $("clearCopy").textContent = awayCut ? "カットを取り消す" : "コピーを解除";
+  renewRow(book);
+  if (rest && rest.book !== book) renewRow(rest.book);
   setGroup();
   clear(preview);
   clearColumn();
@@ -797,7 +1189,7 @@ $("back").onclick = async () => {
   stopAhead();
   closeDoc(doc);
   doc = null;
-  library();
+  library(true);
 };
 $("name").onclick = async () => {
   const a = await ask("名前を変更", [], book.title);
@@ -839,6 +1231,7 @@ function updatePageMenu(n) {
     ),
   );
   $("pages").value = n;
+  showNext();
 }
 // 取り消しの履歴を、開いている間だけページごとに残す（最近の6ページ）。
 // 離れている間にそのページの中身が替わっていたら使わない。ほかのページやノートも戻す操作は、
@@ -1620,7 +2013,7 @@ $("overview").onclick = () => {
         trash: trash.map((entry) => ({ ...entry, page: named(entry.page) })) };
       // 空のゴミ箱は残さない。使わないノートの保存の形は今までどおり。
       if (!trash.length) delete record.trash;
-      const { meta, conflict } = await commitBook(request.result, record);
+      const { meta, conflict } = await commitBook(await steadyLink(), record);
       committed = true;
       // 開いているページを同じオブジェクトのまま保ち、筆記の取り消しを継続する。
       Object.assign(book, meta);
@@ -1726,7 +2119,7 @@ $("overview").onclick = () => {
     if (!(await writer.flush()) || writer.dirty) return false;
     const trash = book.trash.filter((entry) => !entries.includes(entry)), record = { ...book, trash };
     if (!trash.length) delete record.trash;
-    const { meta, conflict } = await commitBook(request.result, record);
+    const { meta, conflict } = await commitBook(await steadyLink(), record);
     Object.assign(book, meta);
     if (trash.length) book.trash = trash;
     else delete book.trash;
@@ -1935,10 +2328,33 @@ $("overview").onclick = () => {
 };
 
 $("prev").onclick = () => show(index - 1);
-$("next").onclick = () => show(index + 1);
+// 最後のページでは「次」が「続き」になり、同じ台紙の白いページを1回で足す。
+// 続けて押しても、まだ何も書いていない最後のページの後ろには増やさない。送ってきた勢いで押した分も数えない。
+let lastTurn = -Infinity;
+const canContinue = () => index === book.pages.length - 1 && page.items.length > 0;
+$("next").onclick = () => {
+  if (index < book.pages.length - 1) {
+    lastTurn = performance.now();
+    return show(index + 1);
+  }
+  if (!ready || inserting || $("editor").inert || !letGo() || !canContinue() || performance.now() - lastTurn < 700) return;
+  finish();
+  const { dots, tone } = paperSettings();
+  addPage({ dots, ...(page.portrait === true && !page.num ? { portrait: true } : {}), ...(tone !== "white" ? { tone } : {}) });
+  show(index + 1);
+};
+// 書いた直後にも呼ばれるので、変わった時だけクラスと名前を差し替える。
+function showNext() {
+  if (visiting || !book || !page) return;
+  const more = canContinue(), b = $("next");
+  if (b.classList.contains("more") === more) return;
+  b.classList.toggle("more", more);
+  b.title = more ? "続きのページを足す" : "次";
+}
 // しおりはページの記録に mark として残す。外すと項目ごと消える。ZIPにも入り、並べ替えても付いていく。
 function showMark() {
   if (visiting) return;
+  showNext();
   $("mark").setAttribute("aria-pressed", String(!!page.mark));
   $("mark").title = page.mark ? "しおりを外す" : "しおりを付ける";
   $("mark").setAttribute("aria-label", "しおり");
@@ -1948,7 +2364,7 @@ $("mark").onclick = () => {
   if (page.mark) delete page.mark;
   else page.mark = true;
   showMark();
-  save();
+  savePage();
 };
 $("pages").onchange = (e) => show(+e.target.value);
 // 1本指でページを送る。横は1ページずつ、縦は勢いに応じて何ページか流れる。向きはノートごとに、この端末の設定にだけ残す。新しいノートは最後に選んだ向きから始める。
@@ -2161,10 +2577,14 @@ $("add").onclick = async () => {
   const original = page;
   const choice = await ask("次のページに追加", [], undefined, original);
   if (!choice || page !== original) return;
-  book.pages.splice(index + 1, 0, { ...choice[1], pageId: uid(), items: [] });
-  save();
+  addPage(choice[1]);
   show(index + 1);
 };
+function addPage(settings) {
+  const sheet = { ...settings, pageId: uid(), items: [] };
+  book.pages.splice(index + 1, 0, sheet);
+  writer.insert(sheet, index + 1);
+}
 function paperSettings() {
   return { dots: !!page.dots, tone: paperTone(page) };
 }
@@ -2172,7 +2592,7 @@ function applyPaper(settings) {
   Object.assign(page, settings);
   fillPaper();
   draw();
-  save();
+  savePage();
 }
 $("paperSettings").onclick = async () => {
   if (!ready || inserting || !letGo() || (page.num && !page.margin)) return;
@@ -2615,7 +3035,7 @@ const cutInk = button("quickEdit", "scissors", "カット", () => {
     clearCut();
     checkpoint(source === page ? null : source);
     source.items = remaining;
-    save();
+    savePage(source);
   }
   clip = group;
   cutPage = page;
@@ -2664,7 +3084,7 @@ const deleteInk = button("quickEdit", "trash-2", "削除", () => {
   setGroup();
   clear(preview);
   repaintInk();
-  save();
+  savePage();
 });
 deleteInk.id = "deleteInk";
 $("pasteHere").onclick = pasteSelection;
@@ -2869,7 +3289,7 @@ function replaceShape(pts) {
   setGroup();
   clear(preview);
   repaintInk();
-  save();
+  savePage();
 }
 const editNodes = document.createElement("button");
 editNodes.id = "editNodes";
@@ -2916,7 +3336,7 @@ function recolor(c) {
   setGroup([...next.values()], group.path);
   showEdit(null, "color");
   repaintInk();
-  save();
+  savePage();
 }
 // 線を選択の中心で回す。「回転」を押している間だけ回転のつまみを出し、拡大のつまみは隠す。
 // 大きさを変えるつもりで回ることも、回すつもりで大きさが変わることも無いようにする。
@@ -3000,7 +3420,7 @@ function turnTo(value) {
   turning = { group, from, path, angle, shift, u, v };
   showEdit(null, "turn");
   repaintInk();
-  save();
+  savePage();
 }
 // つまみは選択の下。編集の欄が下に出る時は右か左。画面に収まらなければ、端に寄せて必ず見せる。
 function turnKnob() {
@@ -3129,8 +3549,8 @@ async function openStamps() {
   const v = version;
   let books;
   try {
-    const { rows } = await summaries(request.result);
-    books = await Promise.all(rows.filter((row) => row.stamps).map((row) => db("books", row.id)));
+    const { rows } = await summaries(await steadyLink());
+    books = await Promise.all(rows.filter((row) => row.stamps && row.folder !== bin).map((row) => db("books", row.id)));
   } catch {
     return alert("スタンプを読み取れません。");
   }
@@ -3193,8 +3613,8 @@ async function registerStamp() {
   const sheet = { ...blank(), ...(tall ? { portrait: true } : {}), items: centered(lines, tall ? 1400 : 1980, tall ? 1980 : 1400, 1) };
   $("editor").inert = true;
   try {
-    const { rows } = await summaries(request.result);
-    await keepStamp(request.result, rows.find((row) => row.stamps)?.id, sheet, uid());
+    const { rows } = await summaries(await steadyLink());
+    await keepStamp(await steadyLink(), rows.find((row) => row.stamps && row.folder !== bin)?.id, sheet, uid());
   } catch {
     return alert("スタンプに登録できませんでした。ノートは変わっていません。");
   } finally {
@@ -3332,7 +3752,7 @@ $("dropCarry").onclick = async () => {
     pages[index] = { ...page, items: [...page.items, item] };
     if (near >= 0) pages[near] = { ...pages[near], refs: [...(pages[near].refs || []), ref] };
     savedState("saving");
-    const { meta, conflict } = await commitBook(request.result, { ...book, pages }, { id, blob: taken.blob });
+    const { meta, conflict } = await commitBook(await steadyLink(), { ...book, pages }, { id, blob: taken.blob });
     Object.assign(book, meta);
     checkpoint();
     page.items = pages[index].items;
@@ -3344,7 +3764,7 @@ $("dropCarry").onclick = async () => {
         sheet.refs = [...(sheet.refs || []), ref];
         rest.writer.edit();
       }
-    } else await addRef(request.result, taken.book, taken.page, ref).catch(() => {});
+    } else await addRef(await steadyLink(), taken.book, taken.page, ref).catch(() => {});
     if (!bitmap) bitmap = new Map();
     bitmap.set(id, await loadImage(taken.blob));
     dropCarry();
@@ -3446,7 +3866,7 @@ function dropRef(link) {
   if (!confirm("貼った写しが見つかりません。ここに残っている印を消しますか？")) return;
   page.refs = page.refs.filter((ref) => ref?.key !== link.key);
   if (!page.refs.length) delete page.refs;
-  save();
+  savePage();
   repaintInk();
 }
 async function follow(link, returning = false) {
@@ -3462,7 +3882,7 @@ async function follow(link, returning = false) {
         target = null;
         at = book.pages.findIndex((p) => p.pageId === link.page);
         if (at < 0)
-          for (const row of (await summaries(request.result)).rows) {
+          for (const row of (await summaries(await steadyLink())).rows) {
             const b = await db("books", row.id);
             if (b?.pages.some((p) => p.pageId === link.page)) { target = b; break; }
           }
@@ -4049,7 +4469,7 @@ async function openChooser(view) {
   showBars();
   let rows = [];
   try {
-    ({ rows } = await summaries(request.result));
+    ({ rows } = await summaries(await steadyLink()));
   } catch {}
   if (chooser !== own) return;
   if (!rows.length) {
@@ -4083,13 +4503,13 @@ async function openChooser(view) {
   if (fresh) {
     // 前回の組み合わせのうち、今のノートの相手。
     const pair = readSplit().pair, mate = Array.isArray(pair) && pair.length === 2 && pair.some((p) => p?.[0] === book.id) &&
-      (pair[0][0] === book.id ? pair[1] : pair[0]), row = mate && rows.find((r) => r.id === mate[0]);
+      (pair[0][0] === book.id ? pair[1] : pair[0]), row = mate && rows.find((r) => r.id === mate[0] && r.folder !== bin);
     if (row) card("前回の組み合わせ", row.title, () => pick(...mate)).classList.add("last");
   }
   const here = view && view !== front ? rest.book : book;
   if (!view) card("同じノートの別ページ", here.title, () => pick(here.id, (here.pages[index + 1] || here.pages[index]).pageId)).classList.add("last");
   for (const row of rows) {
-    if (row.stamps || row.id === here.id) continue;
+    if (row.stamps || row.id === here.id || row.folder === bin) continue;
     cards.set(card(row.title, row.count + "ページ ・ " + new Date(row.time).toLocaleDateString("ja-JP"), () => pick(row.id)), row);
   }
   find.oninput = () => {
@@ -4133,7 +4553,7 @@ function setImageLock(item, locked) {
   page.items[i] = next;
   setGroup();
   clear(preview);
-  save();
+  savePage();
 }
 $("lockImage").onclick = () => {
   if (!$("orderMenu").hidden && group?.lines.length === 1)
@@ -4213,7 +4633,7 @@ function reorderImage(front) {
   page.items = page.items.map((s) => (s.id ? images[j++] : s));
   setGroup();
   repaintInk();
-  save();
+  savePage();
 }
 // 切り抜き。見せる範囲だけを変え、元の画像と置き場所は残す。同じ画像のほかの配置には影響しない。
 const cropButton = document.createElement("button");
@@ -4351,7 +4771,7 @@ $("cropDone").onclick = () => {
   setGroup([next]);
   showEdit();
   repaintInk();
-  save();
+  savePage();
 };
 $("front").onclick = () => reorderImage(true);
 $("behind").onclick = () => reorderImage(false);
@@ -4448,7 +4868,7 @@ function placeInk(g, [dx, dy, k = 1], paste) {
   showEdit();
   if (paste && g.images) draw();
   else repaintInk();
-  save();
+  savePage(...(source ? [source] : []));
 }
 // 表示中の画像を使い、読み込み中の画像の完了通知はそのまま受け取る。
 function repaintInk() {
@@ -5278,7 +5698,7 @@ async function transferSelection(source, items, placement, from, to) {
     if (book.id !== destination || (!placement && source.destination !== book.id))
       throw new DOMException("競合コピー", "VersionError");
     savedState("saving");
-    result = await commitTransfer(request.result, source, book, index, items, returning);
+    result = await commitTransfer(await steadyLink(), source, book, index, items, returning);
   } catch (error) {
     if (!writer.dirty) savedState("saved");
     if (error.name === "VersionError") {
@@ -5353,7 +5773,7 @@ function undo(from, to) {
     placeColumn();
   }
   draw();
-  save();
+  savePage(...(edit.other ? [edit.other] : []));
 }
 button("actions", "undo-2", "取り消す", () => undo(history, redo));
 button("actions", "redo-2", "やり直す", () => undo(redo, history));
@@ -5673,7 +6093,7 @@ async function insert(f) {
       pages[index] = { ...page, items: [...page.items, item] };
       savedState("saving");
       const { meta, conflict } = await commitBook(
-        request.result,
+        await steadyLink(),
         { ...book, pages },
         { id, blob },
       );
@@ -6015,7 +6435,7 @@ function down(e) {
   changed = true;
   lastSampleTime = e.timeStamp || 0;
   if (tool === "erase") {
-    writer.invalidate();
+    writer.replace(page, index);
     eraseFrom = null;
     erased = false;
     erase([start]);
@@ -6505,7 +6925,7 @@ function tidy(drawn, found) {
   checkpoint();
   page.items = [...page.items.slice(0, -1), { pts: found.pts, marker: false, fixed: true, w: drawn.w, c: drawn.c }];
   draw();
-  save();
+  savePage();
 }
 function finish(e) {
   if (active === null) return;
@@ -6539,7 +6959,7 @@ function finish(e) {
     ctx.restore();
     if (changed) writer.lift(page,index);
     if (e && shape) tidy(done, shape);
-  } else if (changed) writer.edit(300);
+  } else if (changed) writer.touch(300, page);
   contact = null;
   changed = false;
   // 何も消していない時と、途中で中断した時は、消しゴムのまま。
@@ -6721,20 +7141,26 @@ function resetInput() {
   stopColumn();
   fingers.clear();
   finish();
-  if (writer?.dirty) writer.flush();
-  if (rest?.writer.dirty) rest.writer.flush();
+  for (const w of dirtyWriters()) w.flush();
 }
 window.addEventListener("blur", resetInput);
 window.addEventListener("pagehide", resetInput);
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     resetInput();
+    // 裏に回ると、保存の途中で止められることがある。済むまでの控えを置く。
+    keepSpare();
     // 裏にいる間は、用意した絵を抱えない。戻ったら用意し直す。
     stopAhead();
     dropPictures();
     dropSmalls();
-  } else planAhead();
+  } else {
+    planAhead();
+    // 裏にいる間に接続が切れていたら、書き始める前に開き直す。失敗したままの保存もやり直す。
+    if (database) steadyLink().then(() => dirtyWriters().length && retrySave(), () => {});
+  }
 });
+window.addEventListener("pagehide", keepSpare);
 const readFile = (id) => db("files", id);
 function exportOptions() {
   return {
@@ -6755,7 +7181,7 @@ async function exportCurrent(asPDF) {
     const options = { ...exportOptions(), current: doc };
     const name = filename(snapshot.title);
     if (asPDF) {
-      const { portablePDF } = await import("./portable.js?v=ink38");
+      const { portablePDF } = await import("./portable.js?v=ink39");
       const file = await portablePDF(snapshot, readFile, {
         ...options,
         onPage: (n, total) => options.progress(1, 1, n, total),
@@ -6806,7 +7232,7 @@ async function exportPages(list, images) {
     const snapshot = structuredClone({ ...book, pages: list.map((i) => book.pages[i]) });
     const options = { ...exportOptions(), current: doc,
       onPage: (n, total) => (notice.textContent = n + " / " + total + " ページを準備中…") };
-    const { portablePDF, portableImages } = await import("./portable.js?v=ink38");
+    const { portablePDF, portableImages } = await import("./portable.js?v=ink39");
     const title = filename(snapshot.title), ranges = pageRanges(list);
     const name = title + "（" + (ranges.length > 24 ? list.length + "ページ分" : ranges + "ページ") + "）";
     if (!images) return await savePDF(await portablePDF(snapshot, readFile, options), name + ".pdf");
@@ -7000,6 +7426,8 @@ $("restore").onclick = () =>
       if (!choice) return;
       if (choice[1]) data = (await backup()).selectCopy(data, choice[1] - 1);
     }
+    // ゴミ箱にあったノートも、復元した時は一覧に出す。
+    for (const b of data.books) if (b.folder === bin) delete b.folder;
     const count = data.books.length;
     if (
       !confirm(
@@ -7011,7 +7439,7 @@ $("restore").onclick = () =>
     busy("復元しています…");
     try {
       const { restore } = await backup();
-      await restore(request.result, data);
+      await restore(await steadyLink(), data);
     } catch {
       alert(
         "復元できませんでした。空き容量を確認してください。既存ノートは変更していません。",
