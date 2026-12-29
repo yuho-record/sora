@@ -1,0 +1,1325 @@
+/* Safariは拡大禁止の指定を無視する。帯やボタンに手のひらと指が乗ると画面ごと拡大されるので、
+   どこに触れても、許すのは中のスクロールだけにする。用紙の拡大は用紙の中だけで行う。 */
+* {
+  box-sizing: border-box;
+  touch-action: pan-x pan-y;
+}
+/* Safariはページの端の跳ね返りを html の指定で決める。跳ね返っている間に始めた接触は、
+   ページに届かず一画ごと消えるため、ここで止める。body の指定だけでは効かない。 */
+html {
+  overscroll-behavior: none;
+}
+/* ページ自体は動かさず、一覧は中だけを動かす。一覧を下げてからノートを開いた時や、
+   検索のキーボードを閉じた後に、見えている位置と触った位置が食い違う余地を残さない。 */
+html,
+body {
+  height: 100%;
+  overflow: hidden;
+}
+#home {
+  position: fixed;
+  inset: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: none;
+}
+body {
+  margin: 0;
+  color: #203951;
+  background: #f7f8fa;
+  font:
+    15px -apple-system,
+    BlinkMacSystemFont,
+    "Helvetica Neue",
+    sans-serif;
+  user-select: none;
+  -webkit-user-select: none;
+  overscroll-behavior: none;
+}
+header,
+nav,
+footer,
+.line,
+button,
+.brand,
+#actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+header,
+nav,
+footer {
+  background: white;
+  padding: 6px 3%;
+  border-bottom: 1px solid #dae1e9;
+}
+header {
+  height: 62px;
+  font-size: 13px;
+}
+.brand {
+  font: bold 29px Georgia;
+  color: #2457b6;
+}
+.brand svg {
+  width: 30px;
+  height: 30px;
+}
+.grow {
+  flex: 1;
+}
+main {
+  max-width: 1160px;
+  margin: auto;
+  padding: 5vh 5%;
+}
+h1 {
+  font-size: 28px;
+}
+button,
+select,
+input {
+  border: none;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  font-size: 14px;
+  border-radius: 10px;
+  padding: 10px;
+  min-height: 41px;
+  justify-content: center;
+}
+button:hover,
+button.active,
+select {
+  background: #e6eefc;
+  color: #225fc8;
+}
+svg {
+  width: 21px;
+  height: 21px;
+  stroke-width: 1.8;
+  flex-shrink: 0;
+}
+button.primary {
+  background: #235dcc;
+  color: white;
+  padding-inline: 17px;
+}
+#pdf {
+  background: white;
+  border: 1px solid #dce2ec;
+}
+#grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 16px;
+  margin-top: 28px;
+}
+.book {
+  display: block;
+  text-align: left;
+  padding: 18px 20px;
+  min-width: 0;
+  min-height: 92px;
+  background: white;
+  border: 1px solid #dce2ec;
+  border-radius: 12px;
+}
+.book:hover {
+  background: #f7faff;
+}
+.book strong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  margin: 0 0 8px;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+  font-size: 17px;
+}
+small {
+  color: #65788f;
+}
+.book.empty {
+  background: #edf2fb;
+  border: 2px dashed #b2c6e4;
+  color: #3367b2;
+}
+.empty svg {
+  width: 20px;
+  height: 20px;
+  margin-right: 6px;
+  vertical-align: -4px;
+}
+#returnTool, #partTool, #straightInk {
+  background: #edf3ff;
+  color: #205abb;
+  white-space: nowrap;
+}
+#returnTool[aria-pressed="true"], #partTool[aria-pressed="true"], #straightInk[aria-pressed="true"] {
+  background: #205abb;
+  color: white;
+}
+dialog {
+  width: min(390px, 94%);
+  border: none;
+  border-radius: 18px;
+  color: inherit;
+  padding: 26px;
+}
+dialog::backdrop {
+  background: #0a224866;
+}
+form {
+  display: grid;
+  gap: 18px;
+}
+h2 {
+  margin: 0;
+  font-size: 20px;
+}
+input,
+form select {
+  border: 1px solid #cad6e6;
+  width: 100%;
+  font-size: 16px;
+}
+form .line {
+  justify-content: end;
+}
+#editor {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  grid-template: "head" auto "tools" auto "pens" auto "side" auto "desk" 1fr "foot" auto / minmax(0, 1fr);
+}
+section[hidden] {
+  display: none !important;
+}
+#editor header {
+  background: #214e91;
+  color: white;
+  height: 40px;
+  padding: 0 10px;
+}
+#status {
+  color: white;
+  white-space: nowrap;
+}
+#name {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: bold;
+}
+nav,
+footer {
+  justify-content: center;
+  gap: 4px;
+  padding: 4px;
+  overflow: auto;
+}
+nav > * {
+  flex: none;
+}
+nav .color {
+  width: 30px;
+  padding: 0;
+}
+nav span {
+  border-radius: 50%;
+  width: 22px;
+  height: 22px;
+  border: 1px solid #0001;
+}
+.desk {
+  position: relative;
+  overflow: hidden;
+  background: #e3e8ee;
+  touch-action: none;
+}
+.paper,
+canvas {
+  position: absolute;
+  background: white;
+  box-shadow: 0 2px 10px #16253625;
+  transform-origin: 0 0;
+}
+canvas {
+  width: 100%;
+  height: 100%;
+  background: none;
+  box-shadow: none;
+}
+footer {
+  padding-bottom: max(4px, env(safe-area-inset-bottom));
+}
+#fit {
+  color: #2661bf;
+}
+@media (max-width: 720px) {
+  nav {
+    justify-content: start;
+  }
+  header,
+  #actions,
+  .line {
+    gap: 2px;
+  }
+  button {
+    padding: 8px;
+    font-size: 12px;
+  }
+  h1 {
+    font-size: 18px;
+  }
+  main {
+    padding: 20px 10px;
+  }
+  #grid {
+    grid-template-columns: repeat(2, 1fr);
+    gap: 20px;
+  }
+  #status {
+    font-size: 11px;
+    padding: 4px;
+  }
+}
+#notice {
+  line-height: 1.8;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+#exportLink:not([hidden]) {
+  display: block;
+  background: #235dcc;
+  border-radius: 10px;
+  color: white;
+  padding: 14px;
+  text-align: center;
+  text-decoration: none;
+}
+#closeNotice {
+  margin: 10px auto 0;
+}
+@media (max-width: 580px) {
+  .local,
+  #home header > svg {
+    display: none;
+  }
+  .brand {
+    font-size: 20px;
+  }
+  #home header button {
+    gap: 4px;
+  }
+}
+
+#libraryInfo,
+.rescue {
+  font-size: 13px;
+  color: #52647a;
+  line-height: 1.7;
+}
+#copyNotice:not([hidden]),
+#backupStatus:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding: 4px 12px;
+  border-radius: 12px;
+  background: #eaf1fc;
+  font-size: 14px;
+}
+#copyNotice span,
+#backupMessage {
+  flex: 1 1 240px;
+  padding: 6px 0;
+}
+#clearCopy,
+#checkZip {
+  font-weight: 600;
+  color: #204fa6;
+}
+.rescue {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.rescue a {
+  color: #225caa;
+}
+button[hidden] {
+  display: none;
+}
+#status {
+  font-size: 12px;
+  flex: none;
+}
+#status:disabled {
+  background: none;
+  cursor: default;
+}
+#status:enabled {
+  background: #ffe2cc;
+  color: #742500;
+}
+#home[inert] {
+  opacity: 0.75;
+}
+#actions button[title="編集用バックアップ"],
+#actions button[title="PDFで書き出す"] {
+  font-weight: 650;
+  color: #235dcc;
+  background: #edf3ff;
+}
+#tools {
+  justify-content: safe center;
+}
+#tools button:disabled {
+  opacity: 0.4;
+}
+#lassoMenu {
+  width: 290px;
+  max-height: 92vh;
+  margin: 0;
+  padding: 18px;
+  box-shadow: 0 8px 36px #172f552b;
+}
+#lassoMenu::backdrop {
+  background: #11294e12;
+}
+#lassoMenu h2 {
+  font-size: 18px;
+  margin: 0 0 12px;
+}
+#lassoMenu fieldset {
+  border: 0;
+  margin: 0 0 12px;
+  padding: 0;
+}
+#lassoMenu legend {
+  font-size: 13px;
+  line-height: 20px;
+  color: #52647a;
+}
+#lassoMenu label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  cursor: pointer;
+}
+#lassoMenu input {
+  min-height: 0;
+  width: 20px;
+  height: 20px;
+  accent-color: #235dcc;
+}
+#lassoMenu input[role="switch"] {
+  appearance: none;
+  -webkit-appearance: none;
+  margin-left: auto;
+  width: 46px;
+  height: 28px;
+  border-radius: 16px;
+  padding: 3px;
+  background: #8996a9;
+}
+#lassoMenu input[role="switch"]:checked {
+  background: #2465d3;
+}
+#lassoMenu input[role="switch"]::before {
+  content: "";
+  display: block;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: white;
+}
+#lassoMenu input[role="switch"]:checked::before {
+  transform: translateX(18px);
+}
+#lassoDone {
+  width: 100%;
+}
+#tools button[aria-haspopup="dialog"] {
+  margin-left: -8px;
+  padding-inline: 6px;
+}
+
+/* タップ後の hover が残っても、オフを青く表示しない。 */
+#tools #magnet {
+  min-width: 44px;
+}
+#tools #magnet[aria-pressed="false"] {
+  background: transparent;
+  color: inherit;
+}
+#tools #magnet[aria-pressed="true"] {
+  background: #225fc8;
+  color: white;
+}
+#layers:not([hidden]) {
+  position: absolute;
+  display: flex;
+  z-index: 2;
+  padding: 4px;
+  border: 1px solid #29426b26;
+  border-radius: 17px;
+  background: #fffffffa;
+  box-shadow: 0 3px 16px #182f5426;
+}
+#layers > div:not([hidden]) {
+  display: flex;
+  align-items: center;
+}
+#layers button {
+  min-width: 44px;
+  min-height: 44px;
+  gap: 5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+#layers svg {
+  width: 19px;
+  height: 19px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+#layers > #orderMenu:not([hidden]) {
+  flex-direction: column;
+  align-items: stretch;
+  max-width: calc(100vw - 24px);
+}
+#orderMenu button {
+  justify-content: flex-start;
+  gap: 9px;
+  padding-inline: 12px;
+}
+#orderMenu #returnEdit {
+  border-bottom: 1px solid #d7dfe9;
+  border-radius: 10px 10px 0 0;
+  color: #184ea1;
+}
+/* 解除だけは白い背景を小さくし、透明な縁もタップできるようにする。 */
+#layers:has(> #unlockImage:not([hidden])) {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+#layers #unlockImage {
+  position: relative;
+  padding: 0;
+  width: 44px;
+  background: transparent;
+  color: #184ea1;
+}
+#unlockImage::before {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border-radius: 12px;
+  background: #fffffffa;
+  box-shadow: inset 0 0 0 1px #29426b26, 0 2px 8px #182f5426;
+}
+#unlockImage:active::before {
+  background: #e6eefc;
+}
+#unlockImage svg {
+  position: relative;
+}
+#orderMenu rect {
+  fill: #528cf633;
+}
+#layers button:disabled {
+  opacity: 0.38;
+  background: none;
+  color: inherit;
+}
+
+#layers #deleteInk {
+  color: #b52d36;
+  margin-left: 6px;
+}
+#layers #moreEdit {
+  margin-left: 4px;
+  border-left: 1px solid #d7dfe9;
+  border-radius: 0 12px 12px 0;
+}
+#cancelCut {
+  color: #184ea1;
+  background: #e6eefc;
+  white-space: nowrap;
+}
+@media (max-width: 540px) {
+  footer:has(#cancelCut:not([hidden])) {
+    justify-content: start;
+    overflow-x: auto;
+  }
+}
+
+#overview {
+  color: #225fc8;
+}
+footer > * {
+  flex: none;
+}
+@media (max-width: 620px) {
+  footer {
+    justify-content: start;
+  }
+}
+#overviewDialog, #trashDialog {
+  width: min(920px, 94vw);
+  height: min(840px, 88vh);
+  padding: 0;
+  overflow: hidden;
+}
+#overviewDialog[open], #trashDialog[open] {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+}
+#pageTools:not([hidden]), #trashTools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 14px 12px;
+  font-size: 14px;
+}
+#overviewDialog button, #trashDialog button, #position {
+  min-height: 44px;
+}
+#organize, #pageTools button, #trashTools button {
+  background: #edf3ff;
+  color: #205abb;
+}
+#organize[aria-pressed="true"], #pageTools #selectMany[aria-pressed="true"], #pageTools #movePage:enabled {
+  background: #205abb;
+  color: white;
+}
+#pageGrid [aria-pressed="true"], #trashGrid [aria-pressed="true"] {
+  outline: 3px solid #a5530c;
+  outline-offset: 1px;
+}
+#overviewDialog .line, #trashDialog .line {
+  padding: 8px 14px 8px 22px;
+}
+#overviewTitle, #trashTitle {
+  font-size: 18px;
+  margin: 0;
+}
+#pageCount, #trashSize, #trashTools span {
+  color: #52677f;
+  font-size: 13px;
+}
+#closeOverview, #closeTrash {
+  color: #205abb;
+  min-height: 44px;
+}
+#pageGrid, #trashGrid {
+  grid-row: 3;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: #edf1f6;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(144px, 100%), 1fr));
+  grid-auto-rows: 170px;
+  align-content: start;
+  padding: 14px;
+  gap: 10px;
+}
+#pageGrid button, #trashGrid button {
+  -webkit-tap-highlight-color: transparent;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) 20px;
+  grid-template-columns: 100%;
+  gap: 8px;
+  border: 2px solid transparent;
+  font-variant-numeric: tabular-nums;
+}
+#pageGrid [aria-current] {
+  border-color: #2964cd;
+  background: #dce9ff;
+  color: #174fa8;
+  font-weight: bold;
+}
+#pageGrid span, #trashGrid span {
+  height: 100%;
+  display: grid;
+  place-items: center;
+  color: #536479;
+  font-size: 12px;
+}
+#pageGrid canvas, #trashGrid canvas {
+  position: static;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 118px;
+  outline: 1px solid #cbd5e1;
+}
+#pageGrid button {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+#pageGrid.sorting button {
+  transition: transform 0.16s;
+}
+#pageGrid .along {
+  opacity: 0.35;
+}
+#pageGrid .lifted[data-count]::after {
+  content: attr(data-count);
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  padding: 3px 9px;
+  border-radius: 12px;
+  background: #205abb;
+  color: white;
+  font-weight: bold;
+}
+#pageGrid.sorting .lifted {
+  position: relative;
+  z-index: 2;
+  transition: none;
+  background: white;
+  box-shadow: 0 8px 22px #0b254544;
+}
+@media (prefers-reduced-motion: reduce) {
+  #pageGrid.sorting button {
+    transition: none;
+  }
+}
+#overviewNote {
+  grid-row: 4;
+  display: flex;
+  align-items: center;
+}
+#undoMove {
+  margin: 4px 14px 4px 0;
+  background: #edf3ff;
+  color: #205abb;
+  white-space: nowrap;
+}
+#overviewMessage:not(:empty), #trashMessage:not(:empty) {
+  padding: 12px 20px;
+  color: #92400e;
+}
+
+#paperSettings {
+  background: #edf3ff;
+  color: #225fc8;
+  min-width: 56px;
+}
+#modal:has(#paperOptions:not([hidden])) {
+  width: min(438px, 95vw);
+  max-height: 94dvh;
+  padding: clamp(14px, 4vw, 24px);
+}
+#paperOptions:not([hidden]) {
+  display: grid;
+  gap: 16px;
+}
+#paperOptions fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+#paperOptions legend {
+  padding: 0 0 7px;
+  color: #52647a;
+  font-size: 14px;
+  font-weight: 600;
+}
+#paperOptions fieldset > div {
+  display: flex;
+  gap: 8px;
+}
+#paperOptions label {
+  -webkit-tap-highlight-color: transparent;
+  flex: 1;
+  position: relative;
+  cursor: pointer;
+}
+#paperOptions input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  height: 100%;
+  opacity: 0;
+}
+#paperOptions span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 48px;
+  border-radius: 11px;
+  border: 1px solid #ccd6e3;
+  font-size: 15px;
+}
+#paperOptions :checked + span {
+  border-color: #2964cd;
+  box-shadow: inset 0 0 0 1px #2964cd;
+  background: #edf4ff;
+  color: #174fa8;
+  font-weight: 600;
+}
+#paperOptions :focus-visible + span {
+  outline: 2px solid #193f80;
+  outline-offset: 2px;
+}
+#paperOptions [name=tone] + span {
+  flex-direction: column;
+  padding: 9px 0;
+  gap: 6px;
+  font-size: clamp(13px, 3vw, 15px);
+}
+#paperOptions [name=tone] + span::before {
+  content: "";
+  width: 32px;
+  height: 24px;
+  background: var(--tone);
+  border: 1px solid #253b5738;
+  border-radius: 4px;
+}
+#paperOptions i {
+  width: 22px;
+  height: 16px;
+  border: 1.5px solid currentColor;
+  border-radius: 2px;
+}
+#paperOptions .tall { width: 16px; height: 22px; }
+#paperOptions .sampleDots {
+  width: 18px;
+  height: 18px;
+  border: 0;
+  background: radial-gradient(circle, currentColor 1px, transparent 1.5px) 0 0 / 6px 6px;
+}
+.book.empty strong {
+  display: block;
+}
+#pageTools button:disabled, #trashTools button:disabled {
+  opacity: 0.4;
+}
+#trashTools #purgePages {
+  background: #fff0ee;
+  color: #a32318;
+}
+#trashMessage {
+  grid-row: 4;
+}
+#cropLayer {
+  position: absolute;
+  overflow: hidden;
+  z-index: 2;
+  pointer-events: none;
+}
+#cropArea {
+  position: absolute;
+  padding: 22px;
+  pointer-events: auto;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+#cropBar {
+  position: absolute;
+  display: grid;
+  grid-template-columns: repeat(3, auto);
+  width: max-content;
+  padding: 4px;
+  border: 1px solid #29426b26;
+  border-radius: 17px;
+  background: #fffffffa;
+  box-shadow: 0 3px 16px #182f5426;
+  pointer-events: auto;
+}
+#cropBar button {
+  min-height: 44px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+#cropBar span {
+  grid-column: 1 / -1;
+  text-align: center;
+  color: #52677f;
+  font-size: 12px;
+}
+#cropStage {
+  position: relative;
+  overflow: hidden;
+  background: #edf1f6;
+}
+#cropImage {
+  position: absolute;
+  left: 0;
+  top: 0;
+}
+#cropFrame {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px solid #205abb;
+  outline: 1px solid white;
+  box-shadow: 0 0 0 9999px #0b1b2f99;
+}
+#cropFrame i {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  border: 0 solid #205abb;
+  filter: drop-shadow(0 0 1px white);
+}
+#cropFrame i:nth-child(1) { left: 0; top: 0; border-width: 5px 0 0 5px; }
+#cropFrame i:nth-child(2) { right: 0; top: 0; border-width: 5px 5px 0 0; }
+#cropFrame i:nth-child(3) { right: 0; bottom: 0; border-width: 0 5px 5px 0; }
+#cropFrame i:nth-child(4) { left: 0; bottom: 0; border-width: 0 0 5px 5px; }
+#cropReset:disabled {
+  opacity: 0.4;
+}
+.neighbor {
+  position: absolute;
+  top: 0;
+  left: 0;
+  box-shadow: 0 2px 10px #16253625;
+  pointer-events: none;
+}
+#strip {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  overflow: hidden;
+  background: #e3e8ee;
+  pointer-events: none;
+}
+#strip > div {
+  position: absolute;
+  box-shadow: 0 2px 10px #16253625;
+}
+#colorMenu span {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1px solid #0002;
+}
+#colorMenu button {
+  justify-content: center;
+  padding: 0;
+}
+/* タップの後に hover が残っても、選んだ色に見せない。 */
+#colorMenu [aria-pressed]:hover {
+  background: none;
+}
+#colorMenu [aria-pressed="true"] span {
+  box-shadow: 0 0 0 3px white, 0 0 0 6px #225fc8;
+}
+.book[hidden], #pageGrid button[hidden], #find[hidden] {
+  display: none;
+}
+#find {
+  width: min(360px, 100%);
+  min-height: 44px;
+  padding: 8px 14px;
+  border: 1px solid #ccd6e4;
+  border-radius: 10px;
+  background: white;
+  /* 16pxより小さいと、iPadのSafariが入力の時に画面を拡大する。 */
+  font-size: 16px;
+}
+#finder:has(#find:not([hidden])) {
+  margin: 16px 0;
+}
+#findCount {
+  color: #52677f;
+  font-size: 13px;
+}
+#mark[aria-pressed="true"] svg {
+  fill: #d9531e;
+  color: #d9531e;
+}
+#onlyMarks {
+  background: #edf3ff;
+  color: #205abb;
+}
+#onlyMarks[aria-pressed="true"] {
+  background: #205abb;
+  color: white;
+}
+#onlyMarks:disabled {
+  opacity: 0.4;
+}
+#pageGrid .marked {
+  position: relative;
+}
+#pageGrid .marked::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  right: 14px;
+  width: 14px;
+  height: 22px;
+  background: #d9531e;
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 72%, 0 100%);
+}
+#folders, #shelfTools {
+  flex-wrap: wrap;
+  margin-top: 14px;
+}
+#folders[hidden], #shelfTools[hidden], #shelfTools [hidden], #shelfUndo[hidden] {
+  display: none;
+}
+#folders button, #shelfTools button, #shelfUndo {
+  background: #edf3ff;
+  color: #205abb;
+  white-space: nowrap;
+}
+#folders .folder {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#folders [aria-pressed="true"] {
+  background: #205abb;
+  color: white;
+}
+#sortBooks {
+  margin-left: auto;
+}
+#shelfTools {
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: #eaf1fc;
+}
+#shelfTools button {
+  background: white;
+}
+#shelfTools button:disabled {
+  opacity: 0.4;
+}
+#shelfTo {
+  min-width: 180px;
+}
+#shelfName {
+  width: 220px;
+  min-height: 44px;
+  font-size: 16px;
+}
+#shelfNote:not(:has(#shelfMessage:not(:empty))) {
+  display: none;
+}
+#shelfNote {
+  margin-top: 10px;
+}
+.book[aria-pressed="true"] {
+  border-color: #205abb;
+  background: #dfe9ff;
+  box-shadow: 0 0 0 2px #205abb;
+}
+#turnMenu button {
+  justify-content: center;
+  padding: 0 9px;
+  white-space: nowrap;
+}
+#turnMenu label {
+  display: flex;
+  align-items: center;
+  font-weight: 700;
+}
+#turnAngle {
+  width: 74px;
+  height: 40px;
+  padding: 0 4px;
+  border: 1px solid #b9c6da;
+  border-radius: 8px;
+  background: white;
+  font: inherit;
+  font-size: 16px;
+  text-align: right;
+}
+#stampPanel:not([hidden]) {
+  position: absolute;
+  z-index: 3;
+  left: 8px;
+  right: 8px;
+  padding: 8px 12px 12px;
+  border: 1px solid #29426b26;
+  border-radius: 14px;
+  background: #fffffffa;
+  box-shadow: 0 3px 16px #182f5426;
+}
+#stampPanel .line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+#stampNote {
+  color: #53657d;
+  font-size: 14px;
+}
+#stampList {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+}
+#stampList button {
+  flex: none;
+  width: 132px;
+  height: 96px;
+  padding: 3px;
+  justify-content: center;
+  border: 1px solid #cdd7e5;
+  border-radius: 10px;
+  background: white;
+}
+#stampList canvas {
+  position: static;
+  display: block;
+  width: 124px;
+  height: auto;
+}
+/* 縦向き810pxで、ペンの時の道具が1列に収まるようにする。 */
+#tools {
+  gap: 3px;
+}
+/* 縦向き744pxのminiでも、右端の色まで見えて押せるように、足りない分だけ縮める。 */
+#tools > button:not(.color) {
+  flex: 0 1 auto;
+  min-width: 34px;
+  padding-inline: 8px;
+}
+#tools > select {
+  flex: 0 1 auto;
+  min-width: 70px;
+  padding-inline: 8px 4px;
+}
+#tools > select[title="太さ"] {
+  flex: none;
+}
+#home header button,
+.local {
+  white-space: nowrap;
+  flex: none;
+}
+.brand {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+}
+#penBar:not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: safe center;
+  gap: 4px;
+  padding: 3px 8px;
+  overflow-x: auto;
+  border-bottom: 1px solid #dae1e9;
+  background: white;
+}
+#penBar button {
+  flex: none;
+  min-width: 44px;
+  height: 44px;
+  padding: 0 8px;
+  gap: 6px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+#penBar span {
+  width: 26px;
+  border-radius: 9px;
+}
+#penBar [aria-pressed]:hover {
+  background: none;
+}
+#penBar [aria-pressed="true"],
+#penBar [aria-pressed="true"]:hover {
+  background: #e4edfc;
+  box-shadow: inset 0 0 0 2px #225fc8;
+}
+#linkBar:not([hidden]) {
+  position: absolute;
+  z-index: 3;
+  bottom: 62px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 5px;
+  border: 1px solid #29426b26;
+  border-radius: 14px;
+  background: #fffffffa;
+  box-shadow: 0 3px 16px #182f5426;
+  white-space: nowrap;
+}
+#linkBar > div:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#linkBar button {
+  min-width: 44px;
+  min-height: 44px;
+  justify-content: center;
+}
+#linkBar img {
+  max-width: 96px;
+  height: 48px;
+  object-fit: contain;
+  border: 1px solid #cdd7e5;
+  border-radius: 6px;
+}
+#editor > header { grid-area: head; }
+#editor > nav { grid-area: tools; }
+#editor > footer { grid-area: foot; }
+#penBar { grid-area: pens; }
+/* 書く画面のメニューは1段40px。色の付く所は36pxに見せ、押せる高さは段いっぱいにする。 */
+#tools, #editor > footer { padding: 0 4px; }
+#editor > footer { padding-bottom: env(safe-area-inset-bottom); }
+#editor > header button, #tools > *, #editor > footer > * {
+  box-sizing: border-box;
+  height: 40px;
+  min-height: 40px;
+  border-block: 2px solid transparent;
+  background-clip: padding-box !important;
+  padding-block: 0;
+}
+.desk { grid-area: desk; }
+/* 2画面。左右とも同じ高さの帯と用紙。縦向きでは上下に並べる。 */
+#editor.split {
+  grid-template: "head" auto "tools" auto "pens" auto "bar0" auto "pane0" minmax(0, var(--a, 50fr)) "divider" 4px "bar1" auto "pane1" minmax(0, var(--b, 50fr)) "foot" auto / minmax(0, 1fr);
+}
+@media (orientation: landscape) {
+  #editor.split {
+    grid-template: "head head head" auto "tools tools tools" auto "pens pens pens" auto "bar0 divider bar1" auto "pane0 divider pane1" minmax(0, 1fr) "foot foot foot" auto / minmax(0, var(--a, 50fr)) 4px minmax(0, var(--b, 50fr));
+  }
+}
+.split > .desk[data-slot="0"], .split > .shelf[data-slot="0"] { grid-area: pane0; }
+.split > .desk[data-slot="1"], .split > .shelf[data-slot="1"] { grid-area: pane1; }
+.paneBar[data-slot="0"] { grid-area: bar0; }
+.paneBar[data-slot="1"] { grid-area: bar1; }
+.paneBar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 36px;
+  padding: 0 6px;
+  box-sizing: border-box;
+  background: white;
+  border-bottom: 2px solid #cdd7e5;
+}
+.paneBar.on { border-bottom-color: #205abb; }
+.paneBar button {
+  min-width: 40px;
+  min-height: 34px;
+  padding: 0 8px;
+  justify-content: center;
+  background: none;
+}
+.paneBar .paneName {
+  flex: 0 1 auto;
+  min-width: 0;
+  justify-content: start;
+}
+.paneName b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.panePage {
+  margin-left: auto;
+  white-space: nowrap;
+  color: #536176;
+}
+#divider {
+  grid-area: divider;
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #cdd7e5;
+  touch-action: none;
+  cursor: row-resize;
+}
+#divider.middle, #divider.middle i { background: #205abb; }
+#divider[hidden] { display: none; }
+#divider i {
+  width: 44px;
+  height: 4px;
+  border-radius: 2px;
+  background: #6c7c94;
+}
+@media (orientation: landscape) {
+  #divider { cursor: col-resize; }
+  #divider i { width: 4px; height: 44px; }
+}
+#sideOpen[aria-pressed="true"] {
+  background: #205abb;
+  color: white;
+}
+.shelf {
+  z-index: 1;
+  overflow: auto;
+  padding: 12px;
+  background: #eef2f7;
+}
+.shelf input {
+  width: 100%;
+  box-sizing: border-box;
+  margin-bottom: 10px;
+}
+.shelfList {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+}
+.shelfBook {
+  display: block;
+  min-width: 0;
+  padding: 10px;
+  text-align: left;
+  background: white;
+  border: 1px solid #cdd7e5;
+}
+.shelfBook[hidden] { display: none; }
+.shelfBook .cover { height: 96px; margin-bottom: 8px; }
+.shelfBook.last .cover { display: none; }
+.shelfBook strong, .shelfBook small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cover {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 150px;
+  margin-bottom: 12px;
+  border-radius: 7px;
+  background: #e8edf4;
+  overflow: hidden;
+}
+.cover canvas {
+  position: static;
+  width: auto;
+  height: auto;
+  max-width: calc(100% - 16px);
+  max-height: 134px;
+  box-shadow: 0 1px 4px #16253633;
+}
+.book:not(.empty) {
+  padding: 12px 14px 14px;
+}

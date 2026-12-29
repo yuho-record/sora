@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="ja">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1,user-scalable=no"
+  /><meta name="apple-mobile-web-app-capable" content="yes" /><meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' blob: data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; form-action 'none'; base-uri 'none'"
+  />
+  <link rel="manifest" href="manifest.webmanifest" /><link
+    rel="apple-touch-icon"
+    href="icon.png"
+  /><meta name="apple-mobile-web-app-title" content="Sora Notes" />
+  <link rel="icon" href="cover.svg" /><title>Sora Notes</title
+  ><link rel="stylesheet" href="style.css?v=ink36" />
+  <body>
+    <dialog id="progress">
+      <p id="notice"></p>
+      <a id="exportLink" hidden>バックアップをダウンロード</a
+      ><button id="closeNotice">閉じる</button>
+    </dialog>
+    <section id="home">
+      <header>
+        <b class="brand"><i data-lucide="feather"></i>Sora Notes</b
+        ><span class="grow"></span><i data-lucide="lock-keyhole"></i
+        ><span class="local">この端末に保存</span
+        ><button id="backupAll"><i data-lucide="archive"></i>一括保存</button
+        ><button id="restore" title="ZIPバックアップを復元">
+          <i data-lucide="archive-restore"></i>ZIP復元
+        </button>
+      </header>
+      <main>
+        <div class="line">
+          <h1>ノート一覧</h1>
+          <span class="grow"></span
+          ><button id="pdf"><i data-lucide="file-up"></i>PDFを読み込む</button
+          ><button class="primary" id="new">
+            <i data-lucide="plus"></i>新規ノート
+          </button>
+        </div>
+        <div id="libraryInfo" role="status">読み込み中…</div>
+        <div class="rescue">
+          <button id="retryLibrary" hidden>再読み込み</button
+          ><a href="./check-notes.html">保存状況の確認・救出</a>
+        </div>
+        <div id="backupStatus" hidden>
+          <span id="backupMessage" role="status"></span>
+          <button id="checkZip">保存したZIPを確認</button>
+          <button id="later">あとで</button>
+        </div>
+        <div id="copyNotice" hidden>
+          <span id="cutMessage" role="status" hidden>カット中。別のノートで長押しして「ペースト」。元のノートを開くか再読み込みすると中止します。</span>
+          <span id="copyMessage" role="status">コピー済み。別のノートでも、貼り付けたい場所を長押しして「ペースト」。</span>
+          <button id="clearCopy">コピーを解除</button>
+        </div>
+        <div class="line" id="finder">
+          <input id="find" type="search" placeholder="題名で探す" aria-label="題名で探す" autocomplete="off" hidden>
+          <span id="findCount" role="status"></span>
+        </div>
+        <div class="line" id="folders" hidden></div>
+        <div class="line" id="shelfTools" hidden>
+          <strong id="shelfCount"></strong>
+          <select id="shelfTo" aria-label="移す先のフォルダ"></select>
+          <input id="shelfName" maxlength="40" placeholder="フォルダの名前" aria-label="フォルダの名前" autocomplete="off" hidden>
+          <button id="shelfMove">移す</button>
+          <button id="shelfRename">名前を変える</button>
+          <button id="shelfDissolve">フォルダをなくす</button>
+        </div>
+        <div class="line" id="shelfNote">
+          <span id="shelfMessage" role="status"></span>
+          <button id="shelfUndo" hidden>元に戻す</button>
+        </div>
+        <div id="grid"></div>
+      </main>
+    </section>
+    <section id="editor" hidden>
+      <header>
+        <button id="back" title="一覧">
+          <i data-lucide="chevron-left"></i>一覧</button
+        ><button id="name"></button><span class="grow"></span
+        ><button id="status" aria-live="polite" disabled></button>
+        <div id="actions"></div>
+      </header>
+      <nav id="tools"></nav>
+      <div id="desk" class="desk">
+        <div id="paper" class="paper">
+          <canvas id="base"></canvas>
+        </div>
+        <canvas id="ink"></canvas>
+      </div>
+      <div id="layers" role="group" aria-label="選択メニュー" hidden>
+        <div id="quickEdit">
+          <button id="pasteHere" hidden><i data-lucide="clipboard-paste"></i>ペースト</button>
+        </div>
+        <button id="unlockImage" title="ロック解除" aria-label="ロック解除" hidden><i data-lucide="lock-open" aria-hidden="true"></i></button>
+        <div id="orderMenu" hidden>
+          <button id="returnEdit" title="戻る" aria-label="戻る"><i data-lucide="chevron-left"></i>戻る</button>
+          <button id="lockImage"><i data-lucide="lock"></i>ロック</button>
+          <button id="front"><svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 11v9h12v-3"/><rect x="8" y="4" width="12" height="10" rx="2"/>
+          </svg>最前面へ</button>
+          <button id="behind"><svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M8 7V4h12v10h-2"/><rect x="4" y="10" width="12" height="10" rx="2"/>
+          </svg>最背面へ</button>
+        </div>
+      </div>
+      <div id="cropLayer" role="group" aria-label="画像の切り抜き" hidden>
+        <div id="cropArea"><div id="cropStage"><canvas id="cropImage"></canvas><div id="cropFrame"><i></i><i></i><i></i><i></i></div></div></div>
+        <div id="cropBar">
+          <button id="cropReset">全体に戻す</button>
+          <button id="cropCancel">中止</button>
+          <button class="primary" id="cropDone">決定</button>
+          <span>枠の外もノートとZIPに残ります</span>
+        </div>
+      </div>
+      <footer>
+        <button id="cancelCut" hidden>カットを取り消す</button>
+        <button id="overview" aria-haspopup="dialog" aria-label="ページ一覧" title="ページ一覧">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+            <rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/>
+            <rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>
+          </svg>
+        </button>
+        <button id="prev" title="前"><i data-lucide="chevron-left"></i></button
+        ><select id="pages" aria-label="ページ番号"></select
+        ><button id="next" title="次">
+          <i data-lucide="chevron-right"></i></button
+        ><button id="mark" aria-pressed="false"><i data-lucide="bookmark"></i></button
+        ><button id="add"><i data-lucide="file-plus-2"></i>ページ追加</button
+        ><button id="paperSettings" aria-haspopup="dialog">台紙</button
+        ><button id="fit">100%</button>
+        <button id="inspectInk" aria-haspopup="dialog">入力確認</button>
+      </footer>
+    </section>
+    <dialog id="inkDialog" aria-labelledby="inkTitle">
+      <h2 id="inkTitle">入力確認</h2>
+      <p id="inkStats" style="white-space:pre-line;line-height:1.7"></p>
+      <p>同じ接触が両方の通知に出ることがあります。手の接触も含むため、通知数は合計しません。</p>
+      <p>ページ内の画数は現在の内容です。保存後に開き直して比べられます。</p>
+      <button id="resetInk">計測をゼロに戻す</button>
+      <button class="primary" id="closeInk">閉じる</button>
+    </dialog>
+    <dialog id="overviewDialog" aria-labelledby="overviewTitle">
+      <div class="line">
+        <h2 id="overviewTitle">ページ一覧</h2>
+        <span class="grow" id="pageCount"></span>
+        <button id="onlyMarks" aria-pressed="false">しおり</button>
+        <button id="organize" aria-pressed="false" aria-controls="pageTools">整理</button>
+        <button id="closeOverview" autofocus>閉じる</button>
+      </div>
+      <div id="pageTools" hidden>
+        <strong id="selectedPage"></strong>
+        <button id="selectMany" aria-pressed="false">複数選ぶ</button>
+        <select id="position" aria-label="移動後のページ番号"></select>
+        <button id="movePage">移動</button>
+        <button id="duplicatePage">直後に複製</button>
+        <button id="pagesPDF">PDFにする</button>
+        <button id="pagesImages">画像にする</button>
+        <button id="deletePages">ゴミ箱に入れる</button>
+        <button id="openTrash">ゴミ箱</button>
+      </div>
+      <div id="pageGrid"></div>
+      <div id="overviewNote">
+        <div id="overviewMessage" role="status"></div>
+        <button id="undoMove" hidden>元に戻す</button>
+      </div>
+    </dialog>
+    <dialog id="trashDialog" aria-labelledby="trashTitle">
+      <div class="line">
+        <h2 id="trashTitle">ゴミ箱</h2>
+        <span class="grow" id="trashSize"></span>
+        <button id="closeTrash" autofocus>閉じる</button>
+      </div>
+      <div id="trashTools">
+        <button id="trashAll">すべて選ぶ</button>
+        <button id="restorePages">元の場所に戻す</button>
+        <button id="purgePages">完全に削除</button>
+        <span>自動では消えません。ZIPにも入ります。</span>
+      </div>
+      <div id="trashGrid"></div>
+      <div id="trashMessage" role="status"></div>
+    </dialog>
+    <dialog id="lassoMenu" aria-labelledby="lassoTitle">
+      <h2 id="lassoTitle">投げ縄</h2>
+      <fieldset>
+        <legend>囲み方</legend>
+        <label><input name="shape" type="radio" id="free" checked />フリーハンド</label>
+        <label><input name="shape" type="radio" id="rectangle" />長方形</label>
+      </fieldset>
+      <fieldset>
+        <legend>選択対象</legend>
+        <label>手書き<input type="checkbox" role="switch" id="pickInk" checked /></label>
+        <label>画像<input type="checkbox" role="switch" id="pickImages" checked /></label>
+      </fieldset>
+      <button class="primary" id="lassoDone">完了</button>
+    </dialog>
+    <dialog id="imageChoice" aria-labelledby="imageTitle">
+      <form>
+        <h2 id="imageTitle">画像を追加</h2>
+        <span id="imageSource"></span>
+        <select id="imageSize" aria-label="保存するサイズ"></select>
+        <span id="imageResult" role="status"></span>
+        <span
+          >縮小すると、ノートとZIPには縮小版だけが残ります。元の写真は別に保管してください。</span
+        >
+        <div class="line">
+          <button type="button" id="imageCancel">中止</button>
+          <button type="button" class="primary" id="imageAdd">追加</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="modal" aria-labelledby="heading">
+      <form id="form">
+        <h2 id="heading"></h2>
+        <input id="title" placeholder="ノート名" maxlength="80" /><select
+          id="mode"
+        ></select>
+        <div id="paperOptions" hidden>
+          <fieldset id="orientation">
+            <legend>用紙の向き</legend>
+            <div>
+              <label><input type="radio" name="direction" value="wide"><span><i class="wide"></i>A4 横</span></label>
+              <label><input type="radio" name="direction" value="tall"><span><i class="tall"></i>A4 縦</span></label>
+            </div>
+          </fieldset>
+          <fieldset>
+            <legend>柄</legend>
+            <div>
+              <label><input type="radio" name="pattern" value="plain"><span>無地</span></label>
+              <label><input type="radio" name="pattern" value="dots"><span><i class="sampleDots"></i>5mmドット</span></label>
+            </div>
+          </fieldset>
+          <fieldset>
+            <legend>紙色</legend>
+            <div>
+              <label><input type="radio" name="tone" value="white"><span>ホワイト</span></label>
+              <label><input type="radio" name="tone" value="beige"><span>ベージュ</span></label>
+              <label><input type="radio" name="tone" value="gray"><span>ライトグレー</span></label>
+            </div>
+          </fieldset>
+        </div>
+        <div class="line">
+          <button type="button" id="cancel">キャンセル</button
+          ><button class="primary">決定</button>
+        </div>
+      </form>
+    </dialog>
+    <input type="file" id="file" hidden />
+    <script src="icons.js"></script>
+    <script src="app.js?v=ink36" type="module"></script>
+  </body>
+</html>

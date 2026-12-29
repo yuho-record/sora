@@ -1,0 +1,7014 @@
+import { strokePaths, landing, landingView, landingWait, entryTip, batchPressure, pageSize, paperColors, paperTone, dotStep, cropOf, imageFrame, drawPhoto, tidyShape, denseLine } from "./ink.js?v=ink36";
+import { addRef, keepStamp,
+  summaries,
+  commitBook,
+  commitTransfer,
+  inkSaver,
+  editions,
+  matchesLibrary, fileBooks } from "./storage.js?v=ink36";
+const backup = () => import("./backup.js?v=ink36");
+const $ = (id) => document.getElementById(id);
+// 2画面の時は、使っている側の面を指す。
+let desk = $("desk"),
+  paper = $("paper"),
+  ink = $("ink"),
+  base = $("base"),
+  ctx = ink.getContext("2d"),
+  bg = base.getContext("2d");
+// 古いiPadのSafariは、ペンの座標の小数を切り捨てる。ページを1/4で表示し、中身を4倍に描くと、
+// 見た目を変えずに、届く座標の刻みが1/4になる。1/4が効かなければ1/2を試す。unit はページの1pxに対する見た目の倍率。
+// 効かない端末では元の表示に戻す。26.2以降のSafariは小数を渡すので使わない。
+let unit = 1;
+const safari = /Version\/(\d+)\.(\d+)/.exec(navigator.userAgent);
+const oldPad = /^Apple/.test(navigator.vendor) && navigator.maxTouchPoints > 1 &&
+  !(safari && +safari[1] + safari[2] / 100 >= 26.02);
+function finerInput() {
+  const root = document.documentElement, meta = document.querySelector("meta[name=viewport]");
+  if (!oldPad || innerWidth <= 720) return;
+  const normal = meta.content, wide = innerWidth;
+  const sizes = document.createElement("style");
+  function measure() {
+    // 画面に対する割合の単位は、倍率のかけ方がブラウザの版で違う。実際の寸法で置き換える。
+    const w = innerWidth / unit / 100, h = innerHeight / unit / 100;
+    sizes.textContent = `html{-webkit-text-size-adjust:100%}main{padding:${5 * h}px 5%}
+      dialog{max-height:${92 * h}px}#lassoMenu{max-width:${100 * w - 24}px}
+      #overviewDialog,#trashDialog{width:${Math.min(920, 94 * w)}px;height:${Math.min(840, 88 * h)}px}
+      #modal:has(#paperOptions:not([hidden])){width:${Math.min(438, 95 * w)}px;max-height:${94 * h}px}`;
+  }
+  function restore() {
+    if (unit === 1) return;
+    finish();
+    unit = 1;
+    removeEventListener("resize", check);
+    sizes.remove();
+    root.style.zoom = "";
+    meta.content = normal;
+    if (ready) layout();
+  }
+  function check() {
+    if (innerWidth / unit <= 720) restore();
+    else measure();
+  }
+  document.head.append(sizes);
+  (function enlarge(times) {
+    let tries = 0;
+    unit = times;
+    root.style.zoom = unit;
+    const s = 1 / unit;
+    meta.content = `initial-scale=${s},minimum-scale=${s},maximum-scale=${s},user-scalable=no`;
+    (function confirm() {
+      if (Math.abs(innerWidth / wide - unit) < .1 * unit) {
+        measure();
+        addEventListener("resize", check);
+        if (ready) layout();
+      } else if (++tries < 20) setTimeout(confirm, 50);
+      else if (unit > 2) enlarge(2);
+      else restore();
+    })();
+  })(4);
+}
+// 要素の位置を見た目のpxで返す。新しいブラウザはページのpxで返すため、幅から見分ける。
+function boxOf(element) {
+  const r = element.getBoundingClientRect();
+  if (unit === 1 || !(r.width > 1.5 * element.offsetWidth)) return r;
+  return { left: r.left / unit, top: r.top / unit, right: r.right / unit, bottom: r.bottom / unit };
+}
+// ページ自体が動いていたら元に戻す。キーボードを出している間は、Safariが入力欄を見せるために動かすので待つ。
+let shifts = 0;
+function settle() {
+  if (document.activeElement?.matches("input:not([type=checkbox]):not([type=radio]),textarea")) return;
+  const v = window.visualViewport;
+  if (!(window.scrollX || window.scrollY || v?.offsetLeft > 1 || v?.offsetTop > 1)) return;
+  shifts++;
+  window.scrollTo(0, 0);
+}
+window.addEventListener("scroll", settle, { passive: true });
+window.addEventListener("focusout", () => setTimeout(settle, 60));
+window.visualViewport?.addEventListener("resize", settle);
+window.visualViewport?.addEventListener("scroll", settle);
+const request = indexedDB.open("sora-notes", 1);
+request.onupgradeneeded = () => {
+  for (const s of ["books", "files"]) request.result.createObjectStore(s);
+};
+function db(store, key, value) {
+  return new Promise((resolve, reject) => {
+    const tx = request.result.transaction(
+        store,
+        value ? "readwrite" : "readonly",
+      ),
+      s = tx.objectStore(store);
+    const r = value
+      ? s.put(value, key)
+      : key !== undefined
+        ? s.get(key)
+        : s.getAllKeys();
+    tx.oncomplete = () => resolve(r.result);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+function libraryError(message) {
+  $("backupStatus").hidden = true;
+  $("libraryInfo").textContent = message;
+  $("retryLibrary").hidden = false;
+}
+$("retryLibrary").onclick = () => location.reload();
+function writable(enabled) {
+  for (const key of ["new", "restore", "pdf", "backupAll"])
+    $(key).disabled = !enabled;
+}
+writable(false);
+request.onsuccess = () => {
+  request.result.onversionchange = () => {
+    request.result.close();
+    writable(false);
+    libraryError("保存場所が更新されました。再読み込みしてください。");
+  };
+  library();
+};
+request.onerror = () =>
+  libraryError("保存場所を開けません。ノートの有無は未確認です。");
+request.onblocked = () => libraryError("ほかの画面の接続を待っています。");
+
+const blank = (dots = false) => ({ pageId: uid(), dots, items: [] });
+let book,
+  page,
+  index,
+  doc,
+  version = 0,
+  writer,
+  loading = false;
+const uid = () => crypto.randomUUID();
+async function library() {
+  $("backupStatus").hidden = true;
+  $("editor").hidden = true;
+  closeStamps();
+  $("home").hidden = false;
+  $("home").scrollTop = 0;
+  writable(false);
+  stopCovers();
+  cameFrom = null;
+  showLinkBar();
+  const grid = $("grid");
+  grid.replaceChildren();
+  cards = new Map();
+  shelfNote("");
+  $("libraryInfo").textContent = "読み込み中…";
+  $("retryLibrary").hidden = true;
+  let result;
+  try {
+    result = await summaries(request.result);
+  } catch {
+    libraryError(
+      "ノート一覧を読み取れません。保存状況の確認をお試しください。",
+    );
+    return;
+  }
+  writable(true);
+  const { rows, failed } = result;
+  showBackupStatus(result);
+  if (failed)
+    libraryError(
+      rows.length +
+        "冊を表示・" +
+        failed +
+        "冊を読み取れません。保存状況を確認してください。",
+    );
+  else
+    $("libraryInfo").textContent = rows.length
+      ? rows.length + "冊 ・ この端末内に保存"
+      : "この保存場所にはまだノートがありません。";
+
+  const add = document.createElement("button");
+  add.className = "book empty";
+  add.innerHTML =
+    '<strong><i data-lucide="plus"></i>新規ノート</strong><small>無地・5mmドット ・ A4 横・縦</small>';
+  add.onclick = create;
+  grid.append(add);
+  for (const b of rows) {
+    const el = document.createElement("button");
+    el.className = "book";
+    el.innerHTML = '<span class="cover" aria-hidden="true"></span><strong></strong><small></small>';
+    el.querySelector("strong").textContent = b.title;
+    el.lastChild.textContent =
+      b.count + "ページ ・ " + new Date(b.time).toLocaleDateString("ja-JP");
+    if (b.folder) el.lastChild.append(" ・ " + b.folder);
+    if (b.stamps) el.lastChild.append(" ・ 登録したスタンプ");
+    el.onclick = () => {
+      if (!sorting) return openBook(b);
+      if (filing || naming) return;
+      if (!chosenBooks.delete(b.id)) chosenBooks.add(b.id);
+      showSorting();
+    };
+    cards.set(el, b);
+    grid.append(el);
+  }
+  $("find").hidden = rows.length < 2;
+  if (rows.length < 2) $("find").value = "";
+  showFolders();
+  lucide.createIcons();
+  startCovers();
+}
+// 一覧に、それぞれのノートの1枚目を小さく出す。題名を先に出し、見えている分だけを後から1つずつ描く。
+// 描いた絵は、ノートの版が同じ間だけこの画面で使い回す。保存はしない。
+const coverKept = new Map(), coverMost = 48;
+let covers = null;
+function stopCovers() {
+  if (!covers) return;
+  covers.closed = true;
+  covers.observer.disconnect();
+  if (covers.job) {
+    covers.job.stopped = true;
+    covers.job.pdf?.cancel();
+  }
+  covers = null;
+}
+function startCovers(shownCards = cards, root = $("home")) {
+  stopCovers();
+  // 縮小版は飾りなので、出せない環境でも一覧は使えるようにする。
+  if (typeof IntersectionObserver !== "function") return;
+  const own = covers = { closed: false, job: null, seen: new Set(), failed: new Set() };
+  const keyOf = (row) => row.revision + ":" + row.time;
+  const place = (el, canvas) => el.querySelector(".cover").replaceChildren(canvas);
+  own.observer = new IntersectionObserver((entries) => {
+    if (own.closed) return;
+    for (const { target, isIntersecting } of entries) {
+      if (isIntersecting) own.seen.add(target);
+      else own.seen.delete(target);
+    }
+    drawCovers(own);
+  }, { root, rootMargin: "120px 0px" });
+  for (const [el, row] of shownCards) {
+    const kept = coverKept.get(row.id);
+    if (kept?.key === keyOf(row)) place(el, kept.canvas);
+    own.observer.observe(el);
+  }
+  const ids = new Set([...shownCards.values()].map((row) => row.id));
+  if (root === $("home")) for (const [id, { canvas }] of coverKept) if (!ids.has(id)) {
+    canvas.width = 0;
+    coverKept.delete(id);
+  }
+  async function drawCovers() {
+    if (own.job) return;
+    let el;
+    while (!own.closed && (el = [...own.seen].find((v) => !own.failed.has(v) && !v.querySelector("canvas")))) {
+      const row = shownCards.get(el), job = own.job = { stopped: false, doc: null }, dots = document.createElement("canvas");
+      dots.width = 0;
+      try {
+        const b = await db("books", row.id), sheet = b?.pages[0];
+        if (!sheet) throw Error();
+        if (!job.stopped && sheet.num && b.pdf) job.doc = await pdf(await db("files", b.pdf), true);
+        const canvas = job.stopped ? null : await thumbnail(sheet, job, dots, 420, 280);
+        if (canvas && !job.stopped) {
+          const old = coverKept.get(row.id);
+          if (old) old.canvas.width = 0;
+          coverKept.delete(row.id);
+          coverKept.set(row.id, { key: keyOf(row), canvas });
+          place(el, canvas);
+          trim();
+        }
+      } catch {
+        // 描けない時は空のままにする。ノートは題名から開ける。
+        own.failed.add(el);
+      } finally {
+        dots.width = 0;
+        job.doc?.destroy();
+        own.job = null;
+      }
+      // 続けて描いても、スクロールとタップが先に進むように間を空ける。
+      await new Promise((resolve) => setTimeout(resolve, 16));
+      if (own.job) return;
+    }
+  }
+  // 古いiPadで絵を抱え過ぎないよう、画面の外の古いものから手放す。
+  function trim() {
+    const shown = new Set([...own.seen].map((v) => shownCards.get(v)?.id));
+    for (const [id, { canvas }] of coverKept) {
+      if (coverKept.size <= coverMost) break;
+      if (shown.has(id)) continue;
+      canvas.remove();
+      canvas.width = 0;
+      coverKept.delete(id);
+    }
+  }
+}
+// 題名の一部で絞り込む。全角と半角、大文字と小文字、ひらがなとカタカナの違いは区別しない。言葉を空けて並べると、全部を含むものを出す。
+const plain = (text) => text.normalize("NFKC").toLowerCase().replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 96));
+function findBooks() {
+  const words = plain($("find").value).split(/\s+/).filter(Boolean);
+  let n = 0;
+  for (const el of $("grid").children) {
+    const row = cards.get(el), text = plain(el.querySelector("strong").textContent);
+    // 探す時はフォルダに関係なく全部から。探している間と整理の間は「新規ノート」も隠す。
+    el.hidden = !row ? words.length > 0 || sorting
+      : words.length ? !words.every((w) => text.includes(w)) : shelf !== null && (row.folder || "") !== shelf;
+    if (!el.hidden) n++;
+  }
+  $("findCount").textContent = !words.length ? "" : n ? n + "冊が見つかりました" : "見つかりません";
+}
+// フォルダはノートごとの名前だけで表す。入れるノートが無くなると、フォルダも消える。
+// shelf は見ている所。null は全部、"" はフォルダなし。
+let cards = new Map(), shelf = null, sorting = false, chosenBooks = new Set(), naming = null, unfile = null, filing = false;
+const folderNames = () => [...new Set([...cards.values()].map((row) => row.folder).filter(Boolean))].sort((a, b) => a.localeCompare(b, "ja"));
+function showFolders() {
+  const names = folderNames(), rows = [...cards.values()];
+  if (shelf && !names.includes(shelf) || shelf === "" && !names.length) shelf = null;
+  const chip = (label, value, count) => {
+    const b = document.createElement("button");
+    b.textContent = label + " " + count;
+    b.className = "folder";
+    b.setAttribute("aria-pressed", String(shelf === value));
+    b.onclick = () => {
+      shelf = value;
+      naming = null;
+      chosenBooks.clear();
+      showFolders();
+    };
+    return b;
+  };
+  const organize = document.createElement("button");
+  organize.id = "sortBooks";
+  organize.textContent = sorting ? "完了" : "フォルダに分ける";
+  organize.setAttribute("aria-pressed", String(sorting));
+  organize.onclick = () => {
+    if (filing) return;
+    if (!sorting && (cutPage || awayCut)) return shelfNote("貼り付けるかカットを取り消してから分けてください。");
+    sorting = !sorting;
+    naming = null;
+    chosenBooks.clear();
+    shelfNote("");
+    showFolders();
+  };
+  $("folders").hidden = !rows.length;
+  $("folders").replaceChildren(...(names.length ? [chip("すべて", null, rows.length),
+    ...names.map((name) => chip(name, name, rows.filter((row) => row.folder === name).length)),
+    chip("フォルダなし", "", rows.filter((row) => !row.folder).length)] : []), organize);
+  $("shelfTools").hidden = !sorting;
+  const to = $("shelfTo"), old = to.value;
+  to.replaceChildren(new Option("移す先を選ぶ", ""), ...names.map((name) => new Option(name, "=" + name)),
+    new Option("新しいフォルダ…", "+"), ...(names.length ? [new Option("フォルダから出す", "-")] : []));
+  to.value = [...to.options].some((o) => o.value === old) ? old : "";
+  showSorting();
+  findBooks();
+}
+function showSorting() {
+  for (const [el, row] of cards) {
+    if (sorting) el.setAttribute("aria-pressed", String(chosenBooks.has(row.id)));
+    else el.removeAttribute("aria-pressed");
+  }
+  const renaming = naming === "rename", fresh = $("shelfTo").value === "+";
+  $("shelfCount").textContent = renaming ? "「" + shelf + "」の新しい名前"
+    : chosenBooks.size ? chosenBooks.size + "冊を選択中" : "ノートを選んでください";
+  $("shelfTo").hidden = renaming;
+  $("shelfName").hidden = !renaming && !fresh;
+  $("shelfMove").textContent = renaming ? "決定" : "移す";
+  $("shelfMove").disabled = !renaming && (!chosenBooks.size || !$("shelfTo").value);
+  $("shelfRename").hidden = $("shelfDissolve").hidden = !shelf;
+  $("shelfRename").textContent = renaming ? "やめる" : "名前を変える";
+}
+function shelfNote(text, undo = null) {
+  $("shelfMessage").textContent = text;
+  unfile = undo;
+  $("shelfUndo").hidden = !undo;
+}
+// 保存が済むまで画面の分類は変えない。戻せるのは直前の1回だけ。
+async function fileInto(places, text, undoing = false) {
+  if (filing) return;
+  if (cutPage || awayCut) return shelfNote("貼り付けるかカットを取り消してから分けてください。");
+  const before = new Map([...cards.values()].filter((row) => places.has(row.id)).map((row) => [row.id, row.folder || ""]));
+  filing = true;
+  $("home").inert = true;
+  try {
+    await fileBooks(request.result, places);
+    chosenBooks.clear();
+    naming = null;
+    $("shelfName").value = "";
+    $("shelfTo").value = "";
+    await library();
+    shelfNote(text, undoing ? null : before);
+  } catch {
+    shelfNote("保存できませんでした。分類は変わっていません。");
+  } finally {
+    filing = false;
+    $("home").inert = false;
+  }
+}
+$("shelfTo").onchange = () => {
+  showSorting();
+  if ($("shelfTo").value === "+") $("shelfName").focus();
+};
+$("shelfMove").onclick = () => {
+  const to = $("shelfTo").value, typed = $("shelfName").value.trim();
+  if (naming === "rename") {
+    if (!typed) return shelfNote("名前を入れてください。");
+    if (typed !== shelf && folderNames().includes(typed)) return shelfNote("同じ名前のフォルダがあります。");
+    const from = shelf, places = new Map([...cards.values()].filter((row) => row.folder === from).map((row) => [row.id, typed]));
+    shelf = typed;
+    return fileInto(places, "「" + from + "」を「" + typed + "」に変えました。");
+  }
+  const name = to === "+" ? typed : to === "-" ? "" : to.slice(1);
+  if (to === "+" && !name) return shelfNote("名前を入れてください。");
+  fileInto(new Map([...chosenBooks].map((id) => [id, name])),
+    chosenBooks.size + "冊を" + (name ? "「" + name + "」に移しました。" : "フォルダから出しました。"));
+};
+$("shelfName").oninput = () => shelfNote("");
+$("shelfName").onkeydown = (e) => {
+  // 変換の確定のEnterでは決めない。
+  if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) $("shelfMove").click();
+};
+$("shelfRename").onclick = () => {
+  naming = naming ? null : "rename";
+  $("shelfName").value = naming ? shelf : "";
+  shelfNote("");
+  showSorting();
+  if (naming) $("shelfName").focus();
+};
+$("shelfDissolve").onclick = () => fileInto(new Map([...cards.values()].filter((row) => row.folder === shelf).map((row) => [row.id, ""])),
+  "「" + shelf + "」をなくしました。ノートは残っています。");
+$("shelfUndo").onclick = () => fileInto(unfile, "元に戻しました。", true);
+$("find").oninput = findBooks;
+const receiptKey = "sora.checkedZip.v1";
+let deferred = false;
+function showBackupStatus(result) {
+  let receipt;
+  try {
+    receipt = JSON.parse(window.localStorage.getItem(receiptKey));
+  } catch {
+    /* Storage can be unavailable. Keep the reminder visible. */
+  }
+  const checked = matchesLibrary(result, receipt?.editions);
+  $("backupStatus").hidden = !result.rows.length || !!result.failed;
+  $("later").hidden = checked || deferred;
+  $("backupMessage").textContent = checked
+    ? "全冊のZIPを確認済み ・ " + new Date(receipt.date).toLocaleString("ja-JP")
+    : deferred
+      ? "全冊のZIPは未確認です。"
+      : "最新の全冊ZIPは未確認です。「一括保存」で端末外にも控えを残しましょう。";
+}
+$("later").onclick = () => {
+  deferred = true;
+  $("later").hidden = true;
+  $("backupMessage").textContent = "全冊のZIPは未確認です。";
+};
+$("checkZip").onclick = () =>
+  pick(".zip,application/zip", async (file) => {
+    busy("ZIPを確認しています。ノートの追加や変更は行いません。");
+    try {
+      const report = await (await backup()).inspectArchive(file);
+      const snapshot = editions(report.rows);
+      const summary =
+        report.rows.length +
+        "冊・" +
+        report.pages +
+        "ページ・添付" +
+        report.attachments +
+        "点。ZIPの破損検査を通過しました。\n";
+      let current;
+      try {
+        current = await summaries(request.result);
+      } catch {
+        notice.textContent =
+          summary + "端末の一覧を読み取れず、照合できませんでした。";
+        return;
+      }
+      const warnings = [];
+      if (report.partial) warnings.push("全冊を収録したZIPと確認できません。");
+      if (report.missing)
+        warnings.push(
+          report.missing + "冊で閲覧用PDFまたは筆跡SVGが不足しています。",
+        );
+      if (!matchesLibrary(current, snapshot))
+        warnings.push("端末の全冊と更新状態が一致しません。");
+      if (warnings.length) {
+        notice.textContent =
+          summary +
+          warnings.join("\n") +
+          "\nこのZIPも残し、最新の一括保存をお試しください。";
+      } else {
+        notice.textContent =
+          summary +
+          "全冊の更新状態が一致し、PDFとSVGも含まれています。端末外にも保管してください。";
+        try {
+          window.localStorage.setItem(
+            receiptKey,
+            JSON.stringify({
+              editions: snapshot,
+              date: Date.now(),
+            }),
+          );
+        } catch {
+          notice.textContent += "\n確認日時を記録できませんでした。";
+        }
+      }
+      showBackupStatus(current);
+    } catch {
+      notice.textContent =
+        "ZIPの読み込みまたは検査に失敗しました。全冊の保存は未確認です。端末のノートと以前のZIPを残してください。ノートは変更していません。";
+    } finally {
+      $("file").value = "";
+      $("closeNotice").disabled = false;
+    }
+  });
+for (const input of document.querySelectorAll("#paperOptions [name=tone]"))
+  input.nextElementSibling.style.setProperty("--tone", paperColors[input.value]);
+
+function ask(label, options, name, sheet, editing = false) {
+  return new Promise((resolve) => {
+    $("modal").returnValue = "";
+    $("heading").textContent = label;
+    $("title").hidden = name === undefined;
+    $("title").value = name || "";
+    $("mode").replaceChildren(...options.map((o, i) => new Option(o, i)));
+    $("paperOptions").hidden = !sheet;
+    const fields = $("form").elements;
+    if (sheet) {
+      $("orientation").hidden = editing;
+      fields.direction.value = sheet.portrait === true && !sheet.num ? "tall" : "wide";
+      fields.pattern.value = sheet.dots ? "dots" : "plain";
+      fields.tone.value = paperTone(sheet);
+    }
+    $("mode").hidden = !options.length;
+    $("cancel").onclick = () => $("modal").close("");
+    $("form").onsubmit = (e) => {
+      e.preventDefault();
+      $("modal").close("ok");
+    };
+    $("modal").onclose = () => {
+      if (!$("modal").returnValue) return resolve(null);
+      const title = $("title").value.trim() || "無題";
+      if (!sheet) return resolve([title, +$("mode").value]);
+      const settings = { dots: fields.pattern.value === "dots" };
+      if (!editing && fields.direction.value === "tall") settings.portrait = true;
+      if (editing || fields.tone.value !== "white") settings.tone = fields.tone.value;
+      resolve([title, settings]);
+    };
+    $("modal").showModal();
+  });
+}
+async function create() {
+  const choice = await ask("新規ノート", [], "", { dots: true });
+  if (!choice) return;
+  const [title, settings] = choice;
+  await openBook({ id: uid(), title, ...(shelf ? { folder: shelf } : {}), pages: [{ ...settings, pageId: uid(), items: [] }] }, true);
+}
+$("new").onclick = create;
+function pick(accept, fn) {
+  const f = $("file");
+  f.value = "";
+  f.accept = accept;
+  f.onchange = () => {
+    if (f.files[0])
+      fn(f.files[0]).catch(() =>
+        alert("読み込めません。ファイル形式と空き容量を確認してください。"),
+      );
+  };
+  f.click();
+}
+async function pdf(file, quiet = false) {
+  const lib = await import("./pdf.min.mjs");
+  lib.GlobalWorkerOptions.workerSrc = new URL(
+    "./pdf.worker.min.mjs",
+    location.href,
+  ).href;
+  const job = lib.getDocument({
+    data: await file.arrayBuffer(),
+    isEvalSupported: false,
+    // JPEGはブラウザ本体に読み解かせる（pdf.worker.min.mjs の先頭）。
+    isImageDecoderSupported: true,
+    cMapUrl: new URL("./cmaps/", location.href).href,
+    cMapPacked: true,
+  });
+  job.onPassword = () => {
+    job.destroy();
+    if (!quiet) alert("パスワード付きPDFには未対応です");
+  };
+  return job.promise;
+}
+$("pdf").onclick = () =>
+  pick("application/pdf", async (f) => {
+    const a = await ask(
+      "PDFを読み込む",
+      [
+        "元のページ比率で開く",
+        "A4 横・左に配置 ＋ 右に白紙",
+        "A4 横・左に配置 ＋ 右にドット方眼",
+      ],
+      f.name.replace(/\.pdf$/i, ""),
+    );
+    if (!a) return;
+    if (loading || !$("editor").hidden) return;
+    $("home").inert = true;
+    try {
+      const d = await pdf(f),
+        key = uid();
+      const note = {
+        id: uid(),
+        title: a[0],
+        ...(shelf ? { folder: shelf } : {}),
+        pdf: key,
+        pages: Array.from({ length: d.numPages }, (_, i) => ({
+          ...blank(a[1] === 2),
+          num: i + 1,
+          margin: !!a[1],
+        })),
+      };
+      try {
+        const { meta } = await commitBook(request.result, note, {
+          id: key,
+          blob: f,
+        });
+        await openBook(meta, false, d);
+      } catch (error) {
+        await d.destroy();
+        throw error;
+      }
+    } finally {
+      $("home").inert = false;
+    }
+  });
+function save() {
+  return writer.edit();
+}
+const makeWriter = (b) => inkSaver(request.result, b, (state) => savedState(state, b));
+function savedState(state, b = book) {
+  if (state === "conflict") {
+    if (b === book) $("name").textContent = b.title;
+    showBars();
+    alert(
+      "別の画面で変更がありました。両方を残すため、編集中の内容を別のノートに保存しました。",
+    );
+    return;
+  }
+  if (b) saveStates.set(b, state);
+  showSaved();
+  planVisit();
+}
+function showSaved() {
+  const all = [book, rest?.book].filter(Boolean).map((b) => saveStates.get(b) || "saved");
+  const state = ["failed", "saving"].find((v) => all.includes(v)) || "saved";
+  const status = $("status");
+  const disabled = state !== "failed";
+  if (status.disabled !== disabled) status.disabled = disabled;
+  const message = {
+    saved: stroke ? "筆記中" : "保存済み",
+    saving: "保存中",
+    failed: "未保存・再試行",
+  }[state];
+  if (status.textContent !== message) status.textContent = message;
+}
+$("status").onclick = () => { for (const w of new Set([writer, rest?.writer])) w?.flush(); };
+async function openBook(b, fresh = false, d, at) {
+  if (loading || !$("editor").hidden) {
+    d?.destroy();
+    return;
+  }
+  loading = true;
+  // 検索のキーボードを閉じ、画面の位置を戻してから編集画面を出す。
+  document.activeElement?.blur?.();
+  $("home").inert = true;
+  // 書く画面では、一覧の絵を描き続けない。
+  stopCovers();
+  try {
+    if (!fresh) b = await db("books", b.id);
+    if (!b) throw Error();
+    doc = d || (b.pdf ? await pdf(await db("files", b.pdf)) : null);
+    book = b;
+    writer = makeWriter(book);
+  } catch {
+    libraryError(
+      "このノートを開けません。保存状況の確認からバックアップをお試しください。",
+    );
+    startCovers();
+    return;
+  } finally {
+    loading = false;
+    $("home").inert = false;
+  }
+  if (awayCut?.id === b.id) clearCut();
+  savedState("saved");
+  $("name").textContent = b.title;
+  $("home").hidden = true;
+  $("editor").hidden = false;
+  settle();
+  if (fresh) save();
+  visited = new Map();
+  showSwipeWay();
+  const n = at ? book.pages.findIndex((p) => p.pageId === at) : -1;
+  await show(fresh ? 0 : n >= 0 ? n : lastPlace());
+}
+// 最後に開いていたページは、この端末の設定にだけ残す。ノートの更新状態とZIPには影響しない。
+const placeKey = "sora.places.v1";
+function readPlaces() {
+  try {
+    const kept = JSON.parse(localStorage.getItem(placeKey));
+    return Array.isArray(kept) ? kept.filter(Array.isArray) : [];
+  } catch { return []; }
+}
+function lastPlace() {
+  const [, n, id] = readPlaces().find((p) => p[0] === book.id) || [];
+  const at = id ? book.pages.findIndex((p) => p.pageId === id) : -1;
+  if (at >= 0) return at;
+  return Number.isInteger(n) ? Math.max(0, Math.min(book.pages.length - 1, n)) : 0;
+}
+function keepPlace() {
+  const places = readPlaces().filter((p) => p[0] !== book.id);
+  places.unshift([book.id, index, page.pageId]);
+  try { localStorage.setItem(placeKey, JSON.stringify(places.slice(0, 200))); } catch {}
+}
+$("back").onclick = async () => {
+  finish();
+  if (!writer || $("editor").inert) return;
+  $("editor").inert = true;
+  closeChooser();
+  const ok = (await settled(writer)) && (!rest || (await settled(rest.writer)));
+  $("editor").inert = false;
+  if (!ok || writer.dirty || rest?.writer.dirty || active !== null) return;
+  keepPair();
+  tap = null;
+  fingers.clear();
+  // 保存済みの版と選択位置だけで元の配置を特定し、冊子全体は解放する。
+  if (cutPage) {
+    const slots = [];
+    cutPage.items.forEach((s, i) => {
+      if (clip.members.has(s)) slots.push(i);
+    });
+    const home = book.pages.includes(cutPage) ? book : rest?.book ?? book;
+    const { id, time, revision } = home;
+    awayCut = { id, time, revision, index: home.pages.indexOf(cutPage),
+      slots, lines: slots.map((i) => cutPage.items[i]) };
+    cutPage = null;
+    if (slots.length !== clip.lines.length || awayCut.index < 0) {
+      clearCut();
+      alert("移動元を確認できないためカットを中止しました。");
+    }
+  }
+  $("copyNotice").hidden = !clip;
+  $("cutMessage").hidden = !awayCut;
+  $("copyMessage").hidden = !!awayCut;
+  $("clearCopy").textContent = awayCut ? "カットを取り消す" : "コピーを解除";
+  setGroup();
+  clear(preview);
+  clearColumn();
+  dropRest();
+  showBars();
+  paperSizes = new WeakMap();
+  book = null;
+  page = null;
+  writer.close();
+  writer = null;
+  history = [];
+  redo = [];
+  visited = new Map();
+  dropSharp();
+  paths = new WeakMap();
+  version++;
+  pageRender?.cancel();
+  ready = false;
+  frame++;
+  releaseImages();
+  stopAhead();
+  closeDoc(doc);
+  doc = null;
+  library();
+};
+$("name").onclick = async () => {
+  const a = await ask("名前を変更", [], book.title);
+  if (a) {
+    $("name").textContent = book.title = a[0];
+    showBars();
+    save();
+  }
+};
+let pdfBounds,
+  W,
+  H,
+  scale,
+  x,
+  y,
+  zoom = 1,
+  history = [],
+  redo = [],
+  bitmap,
+  ready = false;
+function updatePageMenu(n) {
+  // 同じノートを反対側でも開いている時は、ページの並びが変わっても見ているページのままにする。
+  if (rest && rest.book === book && book.pages[rest.index] !== rest.page) {
+    const at = book.pages.indexOf(rest.page);
+    rest.index = at < 0 ? Math.min(rest.index, book.pages.length - 1) : at;
+    if (at < 0) {
+      rest.page = book.pages[rest.index];
+      rest.history = [];
+      rest.redo = [];
+      rest.ready = false;
+    }
+    planVisit();
+  }
+  if (rest) showBars();
+  if (visiting) return;
+  $("pages").replaceChildren(
+    ...book.pages.map(
+      (_, i) => new Option(i + 1 + " / " + book.pages.length, i),
+    ),
+  );
+  $("pages").value = n;
+}
+// 取り消しの履歴を、開いている間だけページごとに残す（最近の6ページ）。
+// 離れている間にそのページの中身が替わっていたら使わない。ほかのページやノートも戻す操作は、
+// 離れた後の変更を巻き込むので残さず、それより新しい分だけを残す。
+let visited = new Map();
+function leavePage() {
+  const own = (list) => list.slice(list.findLastIndex((e) => e.other || e.transfer) + 1);
+  visited.delete(page);
+  if (page && (history.length || redo.length))
+    visited.set(page, { items: page.items, count: page.items.length, history: own(history), redo: own(redo) });
+  if (visited.size > 6) visited.delete(visited.keys().next().value);
+}
+function returnPage() {
+  const kept = visited.get(page);
+  const same = kept && kept.items === page.items && kept.count === page.items.length;
+  history = same ? kept.history : [];
+  redo = same ? kept.redo : [];
+}
+let pageRender = null;
+// PDFのページの絵を数枚だけ手元に残し、手が空いた時に前後のページを先に用意する。送った時にすぐ出すため。
+// 1枚は約11MB。1画面で4枚、2画面で6枚まで。書いている間と触れている間は用意しない。
+const pictures = [];
+let aheadTimer = 0, ahead = null, heading = 1;
+function sourceSize(p, sheet) {
+  const { width, height, size } = pageSize(p, sheet);
+  const viewport = p.getViewport({ scale: Math.min(width * (sheet.margin ? 0.55 : 1) / size.width, height / size.height) });
+  return { viewport, w: Math.ceil(viewport.width), h: Math.ceil(viewport.height) };
+}
+function pictureOf(d, num, w, h) {
+  const at = pictures.findIndex((v) => v.doc === d && v.num === num && (!w || (v.canvas.width === w && v.canvas.height === h)));
+  if (at < 0) return null;
+  // 最近使ったものを前に置く。
+  pictures.unshift(...pictures.splice(at, 1));
+  return pictures[0].canvas;
+}
+function keepPicture(d, num, canvas) {
+  dropPictures((v) => v.doc === d && v.num === num);
+  pictures.unshift({ doc: d, num, canvas });
+  while (pictures.length > (rest ? 6 : 4)) pictures.pop().canvas.width = 0;
+}
+function dropPictures(match = () => true) {
+  for (let i = pictures.length - 1; i >= 0; i--)
+    if (match(pictures[i])) pictures.splice(i, 1)[0].canvas.width = 0;
+}
+// ページ一覧に出すPDFの小さな絵。PDFの中身は変わらないので使い回す。線と画像は毎回上から描く。
+// 1枚は約0.2MB。160枚で約25MBまで。
+const smalls = [];
+const smallScale = (p, sheet) => {
+  const { width, height, size } = pageSize(p, sheet);
+  return Math.min(360 / width, 236 / height) * Math.min(width * (sheet.margin ? 0.55 : 1) / size.width, height / size.height);
+};
+function smallOf(d, num, w, h) {
+  const at = smalls.findIndex((v) => v.doc === d && v.num === num && (!w || (v.canvas.width === w && v.canvas.height === h)));
+  if (at < 0) return null;
+  smalls.unshift(...smalls.splice(at, 1));
+  return smalls[0].canvas;
+}
+function keepSmall(d, num, from, w, h) {
+  dropSmalls((v) => v.doc === d && v.num === num);
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const c = canvas.getContext("2d");
+  c.imageSmoothingQuality = "high";
+  c.drawImage(from, 0, 0, w, h);
+  smalls.unshift({ doc: d, num, canvas });
+  while (smalls.length > 160) smalls.pop().canvas.width = 0;
+}
+function dropSmalls(match = () => true) {
+  for (let i = smalls.length - 1; i >= 0; i--)
+    if (match(smalls[i])) smalls.splice(i, 1)[0].canvas.width = 0;
+}
+function closeDoc(d) {
+  if (!d) return;
+  if (ahead?.doc === d) stopAhead();
+  dropPictures((v) => v.doc === d);
+  dropSmalls((v) => v.doc === d);
+  d.destroy();
+}
+function stopAhead() {
+  clearTimeout(aheadTimer);
+  aheadTimer = 0;
+  if (!ahead) return;
+  ahead.stopped = true;
+  ahead.task?.cancel();
+  ahead = null;
+}
+function planAhead(wait = 300) {
+  clearTimeout(aheadTimer);
+  aheadTimer = doc && !ahead ? setTimeout(prepareAhead, wait) : 0;
+}
+const missed = new WeakSet();
+function smallSize(p, sheet) {
+  const viewport = p.getViewport({ scale: smallScale(p, sheet) });
+  return { viewport, w: Math.ceil(viewport.width), h: Math.ceil(viewport.height) };
+}
+async function prepareAhead() {
+  aheadTimer = 0;
+  if (!doc || !book || !page || !ready || ahead || document.hidden) return;
+  if (active !== null || fingers.size || glide || visiting || sharpTimer || sharpTask || performance.now() - lifted < 800) return planAhead(500);
+  const d = doc, shown = [...neighbors.keys()].map((s) => book.pages.indexOf(s)).concat(index);
+  // 縦に並べている時は、見えているページの次から用意する。
+  const next = heading > 0 ? Math.max(...shown) + 1 : Math.min(...shown) - 1;
+  const other = heading > 0 ? Math.min(...shown) - 1 : Math.max(...shown) + 1;
+  let sheet = [next, other].map((n) => book.pages[n]).find((s) => s?.num && !pictures.some((v) => v.doc === d && v.num === s.num)), small = false;
+  // 前後がそろったら、近い順に前後12ページまで、一覧の小さな絵を用意する。
+  for (let n = 0; !sheet && n <= 12; n++)
+    sheet = [book.pages[index + n], book.pages[index - n]].find((s) => s?.num && !missed.has(s) && !smalls.some((v) => v.doc === d && v.num === s.num)), small = !!sheet;
+  if (!sheet) return;
+  const job = ahead = { doc: d, num: sheet.num };
+  let p, canvas, done = false;
+  try {
+    p = await d.getPage(sheet.num);
+    if (job.stopped) return;
+    const { viewport, w, h } = small ? smallSize(p, sheet) : sourceSize(p, sheet);
+    canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    job.task = p.render({ canvasContext: canvas.getContext("2d"), viewport });
+    await job.task.promise;
+    done = !job.stopped;
+  } catch {
+    // 用意できない時は、開いた時に描く。何度もやり直さない。
+    if (small && !job.stopped) missed.add(sheet);
+  } finally {
+    p?.cleanup();
+    if (done && small) {
+      keepSmall(d, sheet.num, canvas, canvas.width, canvas.height);
+      canvas.width = 0;
+    } else if (done) keepPicture(d, sheet.num, canvas);
+    else if (canvas) canvas.width = 0;
+    if (ahead === job) ahead = null;
+  }
+  if (done) planAhead(60);
+}
+async function show(n, tile = null) {
+  if (n < 0 || n >= book.pages.length) return;
+  if (!tile) clearColumn();
+  leaving = tile ? holdPage() : null;
+  if (n !== index) heading = n > index ? 1 : -1;
+  stopAhead();
+  dropSwipe();
+  frame++;
+  region = null;
+  const v = ++version;
+  pageRender?.cancel();
+  finish();
+  ready = false;
+  pendingZoom = { scale:1, x:0, y:0 };
+  if (!tile) fingers.clear();
+  setGroup();
+  clear(preview);
+  dropSharp();
+  ink.hidden = true;
+  leavePage();
+  index = n;
+  page = book.pages[n];
+  keepPlace();
+  counts = newCounts();
+  returnPage();
+  paths = new WeakMap();
+  releaseImages();
+  showMark();
+  paper.hidden = true;
+  if (tile) {
+    if (!visiting) $("pages").value = n;
+    if (rest) showBars();
+  } else updatePageMenu(n);
+  try {
+    const p = tile ? tile.source : page.num ? await doc.getPage(page.num) : null;
+    if (v !== version) return;
+    const { width, height, size } = pageSize(p, page);
+    W = width;
+    H = height;
+    paperSizes.set(page,{width,height});
+    for (const c of [base]) {
+      c.width = W;
+      c.height = H;
+    }
+    paper.style.width = W + "px";
+    paper.style.height = H + "px";
+    if (!visiting) $("paperSettings").hidden = !!p && !page.margin;
+    pdfBounds = null;
+    fillPaper();
+    if (tile) {
+      // 隣のPDFは手元の背景を先に使う。原寸の描き直しで筆記を待たせない。
+      x = tile.rect.left;
+      y = tile.rect.top;
+      if (p) {
+        pdfScale = Math.min(W*(page.margin ? .55 : 1)/size.width,H/size.height);
+        const w = Math.ceil(size.width*pdfScale), h = Math.ceil(size.height*pdfScale);
+        pdfBounds = [0,(H-h)/2,w,h];
+        const under = tile.under || pictureOf(doc, page.num, w, h);
+        if (under) bg.drawImage(under,...pdfBounds);
+      }
+      pendingZoom = null;
+      paper.hidden = false;
+      ready = true;
+      layout();
+      if (leaving) leaving.canvas.width = 0;
+      leaving = null;
+    }
+    if (p) {
+      const { viewport, w, h } = sourceSize(p, page), owner = doc, num = page.num;
+      const kept = pictureOf(owner, num, w, h), temp = kept || document.createElement("canvas");
+      let task, drawn = !!kept;
+      try {
+        if (!kept) {
+          temp.width = w;
+          temp.height = h;
+          pageRender = task = p.render({ canvasContext: temp.getContext("2d"), viewport });
+          await task.promise;
+          drawn = true;
+        }
+        if (v !== version) return;
+        pdfBounds = [0, (H - temp.height) / 2, temp.width, temp.height];
+        pdfScale = viewport.scale;
+        bg.drawImage(temp, 0, pdfBounds[1]);
+        if (tile) planSharp();
+      } finally {
+        // 素早く戻ったとき、新しく始めた描画を古い処理から解除しない。
+        if (task && pageRender === task) pageRender = null;
+        // 閉じたノートの絵は残さない。
+        if (drawn && (owner === doc || owner === rest?.doc)) { if (!kept) keepPicture(owner, num, temp); }
+        else if (!kept) temp.width = 0;
+        if (!kept) p.cleanup();
+      }
+    }
+    if (tile) return planAhead();
+    fit();
+    if (pendingZoom && pendingZoom.scale !== 1) {
+      zoom = pendingZoom.scale;
+      x = x*zoom + pendingZoom.x;
+      y = y*zoom + pendingZoom.y;
+      layout();
+    }
+    pendingZoom = null;
+    paper.hidden = false;
+    ready = true;
+    // 画面の画素数は draw の初めに決まる。それから細かく描き直すかを決める。
+    const drawn = draw();
+    placeColumn();
+    planSharp();
+    planAhead();
+    await drawn;
+  } catch (e) {
+    if (v === version) alert("このページを表示できません。");
+  }
+}
+// 拡大して止まったら、PDFの見えている所だけを画面の細かさで描き直し、用紙の絵の上に重ねる。
+// 用紙の子に置くので、動かしている間も用紙に付いていく。ペンや指が触れたら描くのをやめ、書く方を優先する。
+// 元の絵は残すので、描き直せない時は今までどおりの見え方になる。
+let lifted = -1000, sharp = null, sharpTimer = 0, sharpTask = null, sharpJob = 0, pdfScale = 1;
+function stopSharp() {
+  clearTimeout(sharpTimer);
+  sharpTimer = 0;
+  sharpJob++;
+  sharpTask?.cancel();
+  sharpTask = null;
+}
+function dropSharp() {
+  stopSharp();
+  if (!sharp) return;
+  sharp.canvas.remove();
+  sharp.canvas.width = 0;
+  sharp = null;
+}
+function planSharp(wait = 250) {
+  stopSharp();
+  if (!ready || !page?.num || !pdfBounds) return;
+  // 用紙の絵で足りる倍率では重ねない。
+  if (scale * pixelX < 1.15) return dropSharp();
+  sharpTimer = setTimeout(makeSharp, wait);
+}
+// 触れた時に、描いている途中なら止めて、手が離れてからやり直す。
+function yieldSharp() {
+  if (sharpTask) planSharp(800);
+  // 前後のページの用意も、触れたらやめて後でやり直す。
+  if (ahead) {
+    stopAhead();
+    planAhead(1200);
+  }
+}
+async function makeSharp() {
+  if (active !== null || fingers.size) return planSharp(400);
+  // 続けて書いている間の、短いペンの浮きでは始めない。
+  const rest = 800 - (performance.now() - lifted);
+  if (rest > 0) return planSharp(rest);
+  const job = ++sharpJob, dense = scale * pixelX, [bx, by, bw, bh] = pdfBounds;
+  // 画面の画素にそろえ、PDFの外へははみ出さない。
+  const left = Math.max(0, Math.ceil((x + bx * scale) * pixelX - 0.01));
+  const top = Math.max(0, Math.ceil((y + by * scale) * pixelY - 0.01));
+  const right = Math.min(ink.width, Math.floor((x + (bx + bw) * scale) * pixelX + 0.01));
+  const bottom = Math.min(ink.height, Math.floor((y + (by + bh) * scale) * pixelY + 0.01));
+  if (right <= left || bottom <= top) return;
+  const u = (left / pixelX - x) / scale, v = (top / pixelY - y) / scale;
+  const w = (right - left) / dense, h = (bottom - top) / (scale * pixelY);
+  if (sharp && sharp.dense === dense && sharp.u <= u + 1e-6 && sharp.v <= v + 1e-6 &&
+      sharp.u + sharp.w >= u + w - 1e-6 && sharp.v + sharp.h >= v + h - 1e-6) return;
+  const canvas = document.createElement("canvas");
+  let done = false, p, task;
+  try {
+    p = await doc.getPage(page.num);
+    if (job !== sharpJob) return;
+    if (active !== null || fingers.size) return planSharp(800);
+    canvas.width = right - left;
+    canvas.height = bottom - top;
+    sharpTask = task = p.render({
+      canvasContext: canvas.getContext("2d"),
+      viewport: p.getViewport({ scale: pdfScale * dense, offsetX: (bx - u) * dense, offsetY: (by - v) * dense }),
+    });
+    await task.promise;
+    if (job !== sharpJob) return;
+    done = true;
+  } catch {
+    // 中止した時と描けない時は、元の絵のまま。
+  } finally {
+    if (sharpTask === task) sharpTask = null;
+    if (!done) canvas.width = 0;
+    p?.cleanup();
+  }
+  if (!done) return;
+  canvas.className = "sharp";
+  canvas.style.cssText = "left:" + u + "px;top:" + v + "px;width:" + w + "px;height:" + h + "px";
+  base.after(canvas);
+  if (sharp) {
+    sharp.canvas.remove();
+    sharp.canvas.width = 0;
+  }
+  sharp = { canvas, dense, u, v, w, h };
+}
+// 原本の範囲を除き、表示倍率・筆跡・画像をそのままにして余白を塗り直す。
+function fillPaper() {
+  bg.fillStyle = paperColors[paperTone(page)];
+  bg.beginPath();
+  bg.rect(0, 0, W, H);
+  if (pdfBounds) bg.rect(...pdfBounds);
+  bg.fill("evenodd");
+}
+
+// 一覧の描画は編集用のcanvas、画像、筆跡のキャッシュを使わない。
+async function thumbnail(sheet, job, dots, wide = 360, high = 236) {
+  const source = sheet.num ? await (job.doc ?? doc).getPage(sheet.num) : null;
+  if (job.stopped) return;
+  const { width, height, size } = pageSize(source, sheet);
+  const scale = Math.min(wide / width, high / height);
+  const canvas = document.createElement("canvas");
+  // 縦に並べる絵は、画面の1pxの端数が出ない大きさにする。端数があると、絵全体がわずかに伸びてにじむ。
+  const whole = (v) => Math.ceil(job.ratio ? Math.ceil(v / job.ratio - 0.01) * job.ratio : v);
+  canvas.width = whole(width * scale);
+  canvas.height = whole(height * scale);
+  const c = canvas.getContext("2d");
+  c.fillStyle = paperColors[paperTone(sheet)];
+  c.fillRect(0, 0, canvas.width, canvas.height);
+  if (sheet.dots && !dots) {
+    c.save();
+    c.scale(scale, scale);
+    dotField(c, 23, 16, width, height);
+    c.restore();
+  } else if (sheet.dots) {
+    // 一覧を開いている間だけ、同じ寸法のドットを使い回す。
+    if (dots.width !== canvas.width || dots.height !== canvas.height) {
+      dots.width = canvas.width;
+      dots.height = canvas.height;
+      const pattern = dots.getContext("2d");
+      pattern.scale(scale, scale);
+      pattern.fillStyle = "#a2b1c3";
+      for (let x = 23; x < width; x += dotStep)
+        for (let y = 16; y < height; y += dotStep)
+          pattern.fillRect(x - 4, y - 4, 8, 8);
+    }
+    c.drawImage(dots, 0, 0);
+  }
+  c.scale(scale, scale);
+  if (source) {
+    const viewport = source.getViewport({
+      scale: scale * Math.min(width * (sheet.margin ? 0.55 : 1) / size.width,
+        height / size.height),
+    });
+    // PDF.jsが余白のドットを塗りつぶさないよう別の用紙に描く。
+    const from = job.doc ?? doc, list = !!dots && !job.doc && wide === 360 && high === 236;
+    const full = sourceSize(source, sheet), size0 = list && smallSize(source, sheet);
+    const kept = list && smallOf(from, sheet.num, size0.w, size0.h) || pictureOf(from, sheet.num, full.w, full.h);
+    const temp = document.createElement("canvas");
+    // 手元の絵で足りる細かさなら、PDFから描き直さない。
+    const enough = kept && viewport.width <= kept.width * 1.02;
+    temp.width = Math.ceil(viewport.width);
+    temp.height = Math.ceil(viewport.height);
+    try {
+      if (enough) {
+        const t = temp.getContext("2d");
+        t.imageSmoothingQuality = "high";
+        t.drawImage(kept, 0, 0, temp.width, temp.height);
+      } else {
+        job.pdf = source.render({ canvasContext: temp.getContext("2d"), viewport });
+        await job.pdf.promise;
+      }
+      if (job.stopped) return;
+      if (list && !smallOf(from, sheet.num, temp.width, temp.height)) keepSmall(from, sheet.num, temp, temp.width, temp.height);
+      if (job.rect) {
+        job.under = document.createElement("canvas");
+        job.under.width = temp.width;
+        job.under.height = temp.height;
+        job.under.getContext("2d").drawImage(temp,0,0);
+      }
+      c.drawImage(temp, 0, (height - temp.height / scale) / 2,
+        temp.width / scale, temp.height / scale);
+    } finally {
+      job.pdf = null;
+      temp.width = 0;
+      source.cleanup();
+    }
+  }
+  const hidden = (s) => sheet === cutPage && clip?.members.has(s);
+  for (const s of sheet.items) {
+    if (!s.id || hidden(s)) continue;
+    const blob = await db("files", s.id);
+    if (job.stopped) return;
+    // 対応端末では縮小してから描き、スクロール後も元画像を抱えない。
+    let img;
+    // 切り抜いた画像は、見える所が粗くならないよう、全体を大きめに読む。
+    const part = cropOf(s), more = part ? Math.min(4, 1 / Math.min(part.w, part.h)) : 1;
+    if (typeof createImageBitmap === "function" && /^image\/(png|jpeg|webp)$/.test(blob.type)) {
+      img = await createImageBitmap(blob, {
+        resizeWidth: Math.max(1, Math.min(wide * more, Math.ceil(s.w * scale))),
+        resizeHeight: Math.max(1, Math.min(high * more, Math.ceil(s.h * scale))),
+      }).catch(() => null);
+    }
+    try {
+      if (!img && !job.stopped) img = await loadImage(blob);
+      if (job.stopped) return;
+      drawPhoto(c, img, s);
+    } finally {
+      img?.close?.();
+    }
+  }
+  let start = performance.now();
+  for (const s of sheet.items) {
+    if (!s.pts || hidden(s)) continue;
+    render(c, s, strokePaths(s));
+    if (performance.now() - start > 6) {
+      await new Promise(requestAnimationFrame);
+      if (job.stopped) return;
+      start = performance.now();
+    }
+  }
+  if (job.rect) paintMarks(c, sheet, job.rect.k);
+  return canvas;
+}
+
+// 見えている所の縮小画像だけを順に描き、離れたら手放す。sheetOf はボタンのページ、first は先に描くボタンを返す。
+function previews(root, sheetOf, first) {
+  const pending = new Set();
+  const dots = document.createElement("canvas");
+  dots.width = 0;
+  let nextFrame = 0, running, closed = false;
+  function cancel(job) {
+    if (!job) return;
+    job.stopped = true;
+    job.pdf?.cancel();
+  }
+  function release(button) {
+    pending.delete(button);
+    if (running?.button === button) cancel(running);
+    const canvas = button.querySelector("canvas");
+    if (canvas) canvas.width = 0;
+    if (canvas || button.firstChild.textContent !== "…")
+      button.firstChild.textContent = "…";
+  }
+  async function drawNext() {
+    if (closed || running || nextFrame) return;
+    // 現在地を先に表示。軽いページはまとめ、重い処理の後は操作に時間を譲る。
+    const deadline = performance.now() + 5;
+    for (let n = 0; n < 6 && pending.size; n++) {
+      const button = pending.has(first?.()) ? first() : pending.values().next().value;
+      pending.delete(button);
+      const job = running = { button };
+      try {
+        const canvas = await thumbnail(sheetOf(button), job, dots);
+        if (!job.stopped) button.firstChild.replaceChildren(canvas);
+      } catch {
+        if (!job.stopped) button.firstChild.textContent = "プレビューなし";
+      } finally {
+        running = null;
+      }
+      if (closed || performance.now() >= deadline) break;
+    }
+    if (!closed && pending.size)
+      nextFrame = requestAnimationFrame(() => {
+        nextFrame = 0;
+        drawNext();
+      });
+  }
+  const observer = new IntersectionObserver((entries) => {
+    if (closed) return;
+    for (const entry of entries) {
+      if (entry.isIntersecting) pending.add(entry.target);
+      else release(entry.target);
+    }
+    drawNext();
+  }, { root, rootMargin: "90px 0px" });
+  return {
+    observe: (button) => observer.observe(button),
+    drop(button) {
+      observer.unobserve(button);
+      release(button);
+    },
+    close() {
+      closed = true;
+      observer.disconnect();
+      cancelAnimationFrame(nextFrame);
+      cancel(running);
+      pending.clear();
+      dots.width = 0;
+    },
+  };
+}
+
+// ゴミ箱。消したページは、同じノートの trash に中身のまま残す。before は手前にあったページの識別子（近い順）で、
+// 並べ替えた後でも元の場所の近くへ戻すために使う。at はどれも残っていない時の番号。
+function placeOf(list, { before, at }) {
+  for (const id of before) {
+    const i = list.findIndex((p) => p.pageId === id);
+    if (i >= 0) return i + 1;
+  }
+  return before.length ? Math.min(at, list.length) : 0;
+}
+// 今のページに、ゴミ箱のページを元の場所で混ぜた並び。先に消したページの前後を、後から消すページにも残す。
+function withTrash(pages) {
+  const list = [...pages];
+  for (const entry of book.trash || []) list.splice(placeOf(list, entry), 0, entry.page);
+  return list;
+}
+
+// ゴミ箱の中を見る。戻すのも完全に消すのも、選んだページだけ。
+function trashView(restore, purge) {
+  const dialog = $("trashDialog"), tiles = $("trashGrid"), message = $("trashMessage");
+  const back = $("restorePages"), erase = $("purgePages"), all = $("trashAll");
+  let entries, chosen, view, busy = false, closed = false;
+  function mark() {
+    for (const b of tiles.children) b.setAttribute("aria-pressed", String(chosen.has(entries[+b.value])));
+    back.disabled = erase.disabled = !chosen.size;
+    all.textContent = chosen.size === entries.length ? "選ぶのをやめる" : "すべて選ぶ";
+  }
+  function clean() {
+    view?.close();
+    for (const canvas of tiles.querySelectorAll("canvas")) canvas.width = 0;
+    tiles.replaceChildren();
+  }
+  function fill() {
+    clean();
+    // 新しく消したものから並べる。
+    entries = [...(book.trash || [])].reverse();
+    chosen = new Set();
+    view = previews(tiles, (b) => entries[+b.value].page);
+    tiles.append(...entries.map((entry, i) => {
+      const b = document.createElement("button"), preview = document.createElement("span");
+      const date = entry.time ? new Date(entry.time).toLocaleDateString("ja-JP", { month: "numeric", day: "numeric" }) + " ・ " : "";
+      b.value = i;
+      preview.textContent = "…";
+      b.append(preview, date + "元 " + (entry.at + 1) + "ページ目");
+      return b;
+    }));
+    for (const b of tiles.children) view.observe(b);
+    mark();
+    weigh(entries);
+  }
+  async function weigh(list) {
+    const label = $("trashSize"), ids = new Set();
+    label.textContent = list.length + "ページ";
+    let size = 0;
+    for (const { page: sheet } of list) {
+      size += JSON.stringify(sheet).length;
+      for (const s of sheet.items) if (s.id) ids.add(s.id);
+    }
+    for (const id of ids) {
+      size += (await readFile(id).catch(() => null))?.size || 0;
+      if (closed || list !== entries) return;
+    }
+    label.textContent = list.length + "ページ ・ 写真を含めて約 " + imageCapacity(size);
+  }
+  function close() {
+    if (closed || busy) return;
+    closed = true;
+    clean();
+    tiles.onclick = dialog.oncancel = back.onclick = erase.onclick = all.onclick = $("closeTrash").onclick = null;
+    dialog.close();
+  }
+  async function run(work) {
+    if (busy || !chosen.size) return;
+    busy = dialog.inert = true;
+    message.textContent = "";
+    try {
+      return await work(book.trash.filter((entry) => chosen.has(entry)));
+    } catch {
+      message.textContent = "保存できません。空き容量を確認してください。ゴミ箱は変わっていません。";
+    } finally {
+      busy = dialog.inert = false;
+    }
+  }
+  tiles.onclick = (event) => {
+    const b = event.target.closest("button");
+    if (!b || busy) return;
+    const entry = entries[+b.value];
+    if (!chosen.delete(entry)) chosen.add(entry);
+    message.textContent = "";
+    mark();
+  };
+  all.onclick = () => {
+    chosen = new Set(chosen.size === entries.length ? [] : entries);
+    mark();
+  };
+  back.onclick = () => run(async (list) => {
+    // 写真が見つからないページを戻すと、ノートのZIPが作れなくなる。戻す前に確かめる。
+    const lost = new Set();
+    for (const { page: sheet } of list)
+      for (const s of sheet.items) if (s.id && !(await readFile(s.id))?.size) lost.add(s.id);
+    if (lost.size) {
+      if (!confirm("写真" + lost.size + "点が見つかりません。その写真を除いて戻しますか？")) return;
+      for (const { page: sheet } of list) sheet.items = sheet.items.filter((s) => !lost.has(s.id));
+    }
+    busy = false;
+    close();
+    await restore(list);
+  });
+  erase.onclick = () => run(async (list) => {
+    if (!confirm(list.length + "ページを完全に削除します。元に戻せません。続けますか？\n写真のデータは、ほかのページで使うことがあるので端末に残ります。")) return;
+    if (!(await purge(list))) {
+      message.textContent = "保存できないため中止しました。一覧を閉じて「未保存・再試行」を押してください。";
+      return;
+    }
+    if (!book.trash) {
+      busy = false;
+      return close();
+    }
+    fill();
+    message.textContent = list.length + "ページを完全に削除しました。";
+  });
+  dialog.oncancel = (event) => {
+    event.preventDefault();
+    close();
+  };
+  $("closeTrash").onclick = close;
+  message.textContent = "";
+  dialog.showModal();
+  fill();
+}
+
+const overview = $("overviewDialog"), grid = $("pageGrid");
+$("overview").onclick = () => {
+  if (inserting || overview.open || !letGo()) return;
+  hideEdit();
+  // chosen は整理で選んでいるページ。順番どおりに並べる。
+  let current = index, chosen = [index], many = false;
+  const openTrash = $("openTrash"), drop = $("deletePages");
+  const several = $("selectMany"), asPDF = $("pagesPDF"), asImages = $("pagesImages");
+  const tools = $("pageTools"), organize = $("organize"), position = $("position");
+  const move = $("movePage"), duplicate = $("duplicatePage"), message = $("overviewMessage");
+  const undoMove = $("undoMove");
+  // 知らせを替えると「元に戻す」も消える。戻せるのは直前の1回だけ。
+  let back = null;
+  function note(text, undo = null) {
+    message.textContent = text;
+    back = undo;
+    undoMove.hidden = !undo;
+  }
+  let closed = false, switching = false;
+  const observer = previews(grid, (button) => book.pages[+button.value], () => buttons[current]);
+  function pageButton(n) {
+    const button = document.createElement("button");
+    button.value = n;
+    button.setAttribute("aria-label", (n + 1) + "ページ");
+    if (n === current) button.setAttribute("aria-current", "page");
+    const preview = document.createElement("span");
+    preview.textContent = "…";
+    button.append(preview, String(n + 1));
+    return button;
+  }
+  const buttons = book.pages.map((_, n) => pageButton(n));
+  // しおりの付いたページだけを出す。並びの番号はそのまま。整理と並べ替えは全部を出してから行う。
+  const marks = $("onlyMarks");
+  let onlyMarks = false;
+  function showMarks() {
+    let n = 0;
+    buttons.forEach((button, i) => {
+      const marked = !!book.pages[i].mark;
+      if (marked) n++;
+      button.classList.toggle("marked", marked);
+      button.setAttribute("aria-label", (i + 1) + "ページ" + (marked ? "・しおり" : ""));
+      button.hidden = onlyMarks && !marked;
+    });
+    marks.textContent = "しおり" + (n ? " " + n : "");
+    marks.disabled = !n || !tools.hidden;
+    marks.setAttribute("aria-pressed", String(onlyMarks));
+  }
+  marks.onclick = () => {
+    if (switching || lift) return;
+    onlyMarks = !onlyMarks;
+    showMarks();
+    if (!onlyMarks) buttons[current].scrollIntoView({ block: "center" });
+  };
+  function select(list) {
+    chosen = [...list].sort((a, b) => a - b);
+    buttons.forEach((button, i) => button.setAttribute("aria-pressed", String(chosen.includes(i))));
+    several.setAttribute("aria-pressed", String(many));
+    $("selectedPage").textContent = !many ? (chosen[0] + 1) + "ページを選択中"
+      : chosen.length ? chosen.length + "枚を選択中" : "ページを選んでください";
+    position.value = chosen[0] ?? 0;
+    position.disabled = duplicate.disabled = drop.disabled = asPDF.disabled = asImages.disabled = !chosen.length;
+    move.disabled = true;
+    note("");
+  }
+  // list のページを順番のまま、start 番目からひと続きに置いた時の並び。
+  function planMove(list, start) {
+    const rest = buttons.map((_, i) => i).filter((i) => !list.includes(i));
+    return [...rest.slice(0, start), ...list, ...rest.slice(start)];
+  }
+  const unchanged = (plan) => plan.length === buttons.length && plan.every((old, i) => old === i);
+  function toggleTools() {
+    if (switching) return;
+    if (cutPage || awayCut) {
+      note("貼り付けるかカットを取り消してから整理してください。");
+      return;
+    }
+    tools.hidden = !tools.hidden;
+    onlyMarks = false;
+    showMarks();
+    organize.textContent = tools.hidden ? "整理" : "完了";
+    organize.setAttribute("aria-pressed", String(!tools.hidden));
+    if (tools.hidden) {
+      for (const button of buttons) button.removeAttribute("aria-pressed");
+      note("");
+    } else {
+      position.replaceChildren(...buttons.map((_, i) => new Option((i + 1) + "番目へ", i)));
+      many = false;
+      select([current]);
+    }
+  }
+  // plan は新しい並び。数字は今の番号、{ copy } はそのページの複製、{ back } はゴミ箱から戻すページ。
+  // moved は選んだままにするページの、新しい番号。plan に無いページはゴミ箱へ入れる。
+  async function arrange(plan, moved, text, undoing = false) {
+    if (switching || cutPage || awayCut || !moved.length || unchanged(plan)) return false;
+    switching = true;
+    overview.inert = true;
+    note("保存中…");
+    let committed = false;
+    try {
+      if (!(await writer.flush()) || writer.dirty) {
+        note("整理を中止しました。一覧を閉じて「未保存・再試行」を押してください。");
+        return false;
+      }
+      // 表示順を一度だけ組み立て、保存が済むまで元の配列と履歴に触れない。
+      const order = plan.map((old, i) => typeof old === "number"
+        ? { original: book.pages[old], button: buttons[old] }
+        : { original: old.back?.page || { ...structuredClone(book.pages[old.copy]), pageId: uid(), mark: undefined }, button: pageButton(i), fresh: true });
+      const kept = new Set(order.map(({ original }) => original));
+      const gone = book.pages.map((original, at) => ({ original, at })).filter(({ original }) => !kept.has(original));
+      // 旧ページの識別子は整理の保存時に補う。元PDFの番号とは独立。
+      const ids = new Map(), used = new Set((book.trash || []).map((entry) => entry.page.pageId));
+      for (const original of [...book.pages, ...kept]) {
+        if (ids.has(original)) continue;
+        let id = original.pageId;
+        const returned = plan.some((old) => old.back?.page === original);
+        if (typeof id !== "string" || !id || (used.has(id) && !returned)) id = uid();
+        used.add(id);
+        ids.set(original, id);
+      }
+      for (const { original } of order) if (original.mark === undefined) delete original.mark;
+      const named = (original) => ({ ...original, pageId: ids.get(original) || original.pageId });
+      let trash = (book.trash || []).filter((entry) => !kept.has(entry.page));
+      if (gone.length) {
+        const all = withTrash(book.pages).map((original) => ids.get(original) || original.pageId), time = Date.now();
+        trash = trash.concat(gone.map(({ original, at }) => {
+          const n = all.indexOf(ids.get(original));
+          return { page: original, at, before: all.slice(Math.max(0, n - 30), n).reverse(), time };
+        }));
+      }
+      const record = { ...book, pages: order.map(({ original }) => named(original)),
+        trash: trash.map((entry) => ({ ...entry, page: named(entry.page) })) };
+      // 空のゴミ箱は残さない。使わないノートの保存の形は今までどおり。
+      if (!trash.length) delete record.trash;
+      const { meta, conflict } = await commitBook(request.result, record);
+      committed = true;
+      // 開いているページを同じオブジェクトのまま保ち、筆記の取り消しを継続する。
+      Object.assign(book, meta);
+      for (const [original, id] of ids) original.pageId = id;
+      book.pages = order.map(({ original }) => original);
+      if (trash.length) book.trash = trash;
+      else delete book.trash;
+      const at = book.pages.indexOf(page);
+      if (at < 0) {
+        // 開いていたページを消したら、その場所に来たページを出す。
+        const n = Math.min(gone.find(({ original }) => original === page).at - gone.filter((g) => g.at < index).length, book.pages.length - 1);
+        show(Math.max(0, n));
+      } else index = at;
+      current = index;
+      keepPlace();
+      for (const { at: old } of gone) observer.drop(buttons[old]);
+      buttons.length = order.length;
+      order.forEach(({ button }, i) => {
+        buttons[i] = button;
+        button.value = i;
+        button.lastChild.textContent = String(i + 1);
+        button.setAttribute("aria-label", (i + 1) + "ページ");
+        if (i === current) button.setAttribute("aria-current", "page");
+        else button.removeAttribute("aria-current");
+      });
+      const added = order.filter(({ fresh }) => fresh);
+      for (const { button } of added) observer.observe(button);
+      for (let n = position.length; n < buttons.length; n++)
+        position.add(new Option((n + 1) + "番目へ", n));
+      position.length = buttons.length;
+      showTrash();
+      updatePageMenu(index);
+      $("pageCount").textContent = (index + 1) + " / " + buttons.length;
+      const scrolled = grid.scrollTop;
+      unshift();
+      grid.classList.remove("sorting");
+      grid.replaceChildren(...buttons);
+      showMarks();
+      grid.scrollTop = scrolled;
+      // 複数を選んで消した後は、続けて別のページを消さないよう、何も選ばない。
+      if (!tools.hidden) select(gone.length && many ? [] : moved);
+      buttons[moved[0]].scrollIntoView({ block: "nearest" });
+      // 元の並びへは、今の番号を元の順に並べれば戻る。
+      const undo = [];
+      if (!undoing && !added.length && !gone.length) plan.forEach((old, i) => { undo[old] = i; });
+      const places = moved.map((i) => plan[i]), dropped = trash.slice(trash.length - gone.length);
+      note(text, undo.length ? () => arrange(undo, places, "元の順に戻しました。", true)
+        : gone.length ? () => restorePages(dropped) : null);
+      if (conflict) savedState("conflict");
+      return true;
+    } catch {
+      if (committed) {
+        alert("整理は保存済みです。表示を更新できないため、ノートを開き直してください。");
+        return true;
+      }
+      note("整理を保存できません。空き容量を確認してください。");
+      return false;
+    } finally {
+      switching = false;
+      overview.inert = false;
+    }
+  }
+  const pageSpan = (list) => (list.length > 1 ? list.length + "枚を" + (list[0] + 1) + "〜" : "") + (list.at(-1) + 1) + "ページ目に";
+  function moveTo(list, start) {
+    start = Math.max(0, Math.min(buttons.length - list.length, start));
+    const moved = list.map((_, i) => start + i);
+    return arrange(planMove(list, start), moved, pageSpan(moved) + "移動しました。");
+  }
+  function copyPages() {
+    const at = chosen.at(-1) + 1, plan = buttons.map((_, i) => i), moved = chosen.map((_, i) => at + i);
+    plan.splice(at, 0, ...chosen.map((copy) => ({ copy })));
+    return arrange(plan, moved, pageSpan(moved) + "複製しました。");
+  }
+  undoMove.onclick = () => back?.();
+  // ゴミ箱へ入れる。1ページは必ず残す。戻せるので確認は出さず、直後の「元に戻す」とゴミ箱で戻す。
+  function dropPages() {
+    if (chosen.length >= buttons.length) return note("ノートには1ページ以上を残してください。");
+    const plan = buttons.map((_, i) => i).filter((i) => !chosen.includes(i));
+    const near = Math.min(chosen[0], plan.length - 1);
+    return arrange(plan, [near], (chosen.length > 1 ? chosen.length + "枚" : chosen[0] + 1 + "ページ目") + "をゴミ箱に入れました。");
+  }
+  function restorePages(entries) {
+    const list = [...book.pages], back = new Map(entries.map((entry) => [entry.page, entry]));
+    for (const entry of book.trash || []) if (back.has(entry.page)) list.splice(placeOf(list, entry), 0, entry.page);
+    const plan = list.map((p) => back.has(p) ? { back: back.get(p) } : book.pages.indexOf(p));
+    const moved = plan.flatMap((old, i) => old.back ? [i] : []);
+    // 複数を戻した時は「複数選ぶ」にして、戻ったページが分かるようにする。
+    if (moved.length > 1) many = true;
+    return arrange(plan, moved, moved.length > 1 ? moved.length + "枚をゴミ箱から戻しました。" : (moved[0] + 1) + "ページ目に戻しました。", true);
+  }
+  function showTrash() {
+    const n = book.trash?.length || 0;
+    openTrash.textContent = "ゴミ箱" + (n ? " " + n : "");
+    openTrash.disabled = !n;
+  }
+  openTrash.onclick = () => {
+    if (switching || lift) return;
+    if (cutPage || awayCut) return note("貼り付けるかカットを取り消してから整理してください。");
+    trashView(restorePages, purge);
+  };
+  // 完全に削除する。ページの中身だけを消し、写真のファイルはほかの場所で使うことがあるので残す。
+  async function purge(entries) {
+    if (!(await writer.flush()) || writer.dirty) return false;
+    const trash = book.trash.filter((entry) => !entries.includes(entry)), record = { ...book, trash };
+    if (!trash.length) delete record.trash;
+    const { meta, conflict } = await commitBook(request.result, record);
+    Object.assign(book, meta);
+    if (trash.length) book.trash = trash;
+    else delete book.trash;
+    for (const { page: gone } of entries) visited.delete(gone);
+    note("");
+    showTrash();
+    if (conflict) savedState("conflict");
+    return true;
+  }
+  // 長押しで持ち上げ、指に付けて動かす。短く触れればページを開き、先に指が動けば普通のスクロール。
+  // 動かす間は見た目だけをずらし、順番は離して保存が済んだ時に替える。
+  let hold = null, lift = null, swallow = false;
+  function dropHold() {
+    if (hold) clearTimeout(hold.timer);
+    hold = null;
+  }
+  function unshift() {
+    for (const button of buttons) if (button.style.transform) button.style.transform = "";
+  }
+  function raise() {
+    const { id, button, x, y } = hold;
+    hold = null;
+    if (closed || switching || onlyMarks) return;
+    // 離した時のクリックでページを開かない。
+    swallow = true;
+    if (cutPage || awayCut) {
+      note("貼り付けるかカットを取り消してから整理してください。");
+      return;
+    }
+    const slots = buttons.map((b) => [b.offsetLeft, b.offsetTop]);
+    const next = slots.findIndex((slot) => slot[1] !== slots[0][1]);
+    const cols = next < 0 ? slots.length : next, from = +button.value;
+    // 選んだ中の1枚を持ち上げたら、選んだ全部を連れていく。
+    const group = !tools.hidden && many && chosen.includes(from) ? chosen : [from];
+    if (group.length > 1) {
+      button.dataset.count = group.length + "枚";
+      for (const i of group) if (i !== from) buttons[i].classList.add("along");
+    }
+    lift = { id, button, from, group, start: null, place: buttons.map((_, i) => i), x, y, startX: x, startY: y, moved: false,
+      scroll: grid.scrollTop, max: grid.scrollHeight - grid.clientHeight, slots, cols,
+      stepX: cols > 1 ? slots[1][0] - slots[0][0] : 1,
+      stepY: next < 0 ? 1 : slots[next][1] - slots[0][1], time: performance.now() };
+    try { grid.setPointerCapture(id); } catch {}
+    grid.classList.add("sorting");
+    button.classList.add("lifted");
+    follow();
+    lift.frame = requestAnimationFrame(edge);
+  }
+  function follow() {
+    const { button, from, slots, cols, stepX, stepY } = lift, [left, top] = slots[from];
+    const limit = (v, min, max) => Math.max(min, Math.min(max, v));
+    // 並びの外へは出さない。出すとスクロールできる範囲まで伸びてしまう。
+    const u = limit(left + lift.x - lift.startX, slots[0][0], slots[cols - 1][0]);
+    const v = limit(top + lift.y - lift.startY + grid.scrollTop - lift.scroll, slots[0][1], slots.at(-1)[1]);
+    button.style.transform = "translate(" + (u - left) + "px," + (v - top) + "px) scale(1.05)";
+    const to = Math.min(slots.length - 1,
+      Math.round((v - slots[0][1]) / stepY) * cols + Math.round((u - slots[0][0]) / stepX));
+    if (!lift.moved) return;
+    const { group, place } = lift;
+    const at = Math.max(0, Math.min(slots.length - group.length, to - group.indexOf(from)));
+    if (at === lift.start) return;
+    lift.start = at;
+    planMove(group, at).forEach((old, n) => {
+      if (place[old] === n) return;
+      place[old] = n;
+      if (old === from) return;
+      buttons[old].style.transform = n === old ? ""
+        : "translate(" + (slots[n][0] - slots[old][0]) + "px," + (slots[n][1] - slots[old][1]) + "px)";
+    });
+  }
+  // 上下の端に近づけると送る。先頭と最後で止まる。
+  function edge(now) {
+    if (!lift) return;
+    const passed = Math.min(50, Math.max(0, now - lift.time)), box = boxOf(grid), zone = 60;
+    lift.time = now;
+    const pull = lift.y < box.top + zone ? (lift.y - box.top - zone) / zone
+      : lift.y > box.bottom - zone ? (lift.y - box.bottom + zone) / zone : 0;
+    if (pull && lift.moved) {
+      const by = Math.max(-1, Math.min(1, pull)) * passed;
+      const at = Math.max(0, Math.min(lift.max, grid.scrollTop + Math.sign(by) * Math.ceil(Math.abs(by))));
+      if (at !== grid.scrollTop) {
+        grid.scrollTop = at;
+        follow();
+      }
+    }
+    lift.frame = requestAnimationFrame(edge);
+  }
+  async function lower(keep) {
+    dropHold();
+    if (!lift) return;
+    const { button, from, group, start, place, slots, frame } = lift;
+    lift = null;
+    cancelAnimationFrame(frame);
+    button.classList.remove("lifted");
+    delete button.dataset.count;
+    for (const other of buttons) other.classList.remove("along");
+    if (keep && start !== null) {
+      const to = place[from];
+      button.style.transform = "translate(" + (slots[to][0] - slots[from][0]) + "px," + (slots[to][1] - slots[from][1]) + "px)";
+      await moveTo(group, start);
+    }
+    // 保存できない時と、途中でやめた時は、元の場所へ戻る。
+    unshift();
+    setTimeout(() => { if (!lift && !switching) grid.classList.remove("sorting"); }, 200);
+  }
+  grid.onpointerdown = (e) => {
+    if (lift) return;
+    swallow = false;
+    dropHold();
+    const button = e.target.closest("button");
+    if (!button || switching || !e.isPrimary || (e.pointerType === "mouse" && e.button !== 0)) return;
+    hold = { id: e.pointerId, button, x: e.clientX / unit, y: e.clientY / unit, timer: setTimeout(raise, 400) };
+  };
+  grid.onpointermove = (e) => {
+    const u = e.clientX / unit, v = e.clientY / unit;
+    if (hold?.id === e.pointerId && Math.hypot(u - hold.x, v - hold.y) > 8) dropHold();
+    if (lift?.id !== e.pointerId) return;
+    lift.x = u;
+    lift.y = v;
+    if (Math.hypot(u - lift.startX, v - lift.startY) > 8) lift.moved = true;
+    follow();
+  };
+  grid.onpointerup = (e) => {
+    dropHold();
+    if (lift?.id === e.pointerId) lower(true);
+  };
+  grid.onpointercancel = (e) => {
+    dropHold();
+    if (lift?.id === e.pointerId) lower(false);
+  };
+  grid.oncontextmenu = (e) => e.preventDefault();
+  // 持ち上げている間だけ、Safariのスクロールを止める。
+  const holdScroll = (e) => { if (lift && e.cancelable) e.preventDefault(); };
+  grid.addEventListener("touchmove", holdScroll, { passive: false });
+  // 持ち上げている間に画面の向きや大きさが変わったら、位置が合わなくなるのでやめる。
+  const turned = () => lower(false);
+  addEventListener("resize", turned);
+  organize.onclick = toggleTools;
+  position.onchange = () => {
+    move.disabled = unchanged(planMove(chosen, Math.min(+position.value, buttons.length - chosen.length)));
+  };
+  move.onclick = () => moveTo(chosen, +position.value);
+  duplicate.onclick = copyPages;
+  drop.onclick = () => { if (chosen.length) dropPages(); };
+  several.onclick = () => {
+    many = !many;
+    select(many || chosen.length ? many ? chosen : [chosen[0]] : [current]);
+  };
+  asPDF.onclick = () => { if (chosen.length && !switching) exportPages(chosen, false); };
+  asImages.onclick = () => { if (chosen.length && !switching) exportPages(chosen, true); };
+  function close() {
+    if (closed || overview.inert) return;
+    lower(false);
+    if (!tools.hidden) toggleTools();
+    grid.removeEventListener("touchmove", holdScroll);
+    removeEventListener("resize", turned);
+    grid.classList.remove("sorting");
+    grid.onpointerdown = grid.onpointermove = grid.onpointerup = grid.onpointercancel = grid.oncontextmenu = null;
+    undoMove.onclick = null;
+    organize.onclick = position.onchange = move.onclick = duplicate.onclick = marks.onclick = null;
+    several.onclick = asPDF.onclick = asImages.onclick = drop.onclick = openTrash.onclick = null;
+    position.replaceChildren();
+    closed = true;
+    observer.close();
+    for (const canvas of grid.querySelectorAll("canvas")) canvas.width = 0;
+    grid.replaceChildren();
+    grid.onclick = overview.oncancel = $("closeOverview").onclick = null;
+    overview.close();
+  }
+  overview.oncancel = (event) => {
+    event.preventDefault();
+    if (lift) lower(false);
+    else close();
+  };
+  $("closeOverview").onclick = close;
+  grid.onclick = async (event) => {
+    const button = event.target.closest("button");
+    if (!button || switching || lift) return;
+    if (swallow && event.detail) {
+      swallow = false;
+      return;
+    }
+    const n = +button.value;
+    if (!tools.hidden)
+      return select(!many ? [n] : chosen.includes(n) ? chosen.filter((i) => i !== n) : [...chosen, n]);
+    if (n === current && ready) return close();
+    switching = true;
+    const ok = await writer.flush();
+    if (closed) return;
+    switching = false;
+    if (!ok || writer.dirty) {
+      note("保存できないため移動を中止しました。一覧を閉じて「未保存・再試行」を押してください。");
+      return;
+    }
+    close();
+    show(n);
+  };
+  note("");
+  showTrash();
+  $("pageCount").textContent = (current + 1) + " / " + buttons.length;
+  grid.replaceChildren(...buttons);
+  showMarks();
+  overview.showModal();
+  buttons[current].scrollIntoView({ block: "center" });
+  for (const button of buttons) observer.observe(button);
+};
+
+$("prev").onclick = () => show(index - 1);
+$("next").onclick = () => show(index + 1);
+// しおりはページの記録に mark として残す。外すと項目ごと消える。ZIPにも入り、並べ替えても付いていく。
+function showMark() {
+  if (visiting) return;
+  $("mark").setAttribute("aria-pressed", String(!!page.mark));
+  $("mark").title = page.mark ? "しおりを外す" : "しおりを付ける";
+  $("mark").setAttribute("aria-label", "しおり");
+}
+$("mark").onclick = () => {
+  if (!ready || inserting || $("editor").inert) return;
+  if (page.mark) delete page.mark;
+  else page.mark = true;
+  showMark();
+  save();
+};
+$("pages").onchange = (e) => show(+e.target.value);
+// 1本指でページを送る。横は1ページずつ、縦は勢いに応じて何ページか流れる。向きはノートごとに、この端末の設定にだけ残す。新しいノートは最後に選んだ向きから始める。
+// 指書きがオフで、送る向きに用紙が収まっている時だけ働く。拡大して収まらない時は、今までどおり用紙が動く。
+const swipeKey = "sora.swipe.v1";
+const swipeWay = document.createElement("select");
+swipeWay.id = "swipeWay";
+swipeWay.title = "1本指でページを送る向き";
+swipeWay.setAttribute("aria-label", swipeWay.title);
+for (const [text, value] of [["送り 切", ""], ["横スワイプ", "x"], ["縦スクロール", "y"]])
+  swipeWay.add(new Option(text, value));
+$("next").after(swipeWay);
+let swipe = null, strip = null, cropping = null;
+function readSwipes() {
+  try {
+    const kept = JSON.parse(localStorage.getItem(swipeKey));
+    return Array.isArray(kept) ? kept.filter(Array.isArray) : [];
+  } catch { return []; }
+}
+function showSwipeWay() {
+  const kept = readSwipes(), way = (kept.find((p) => p[0] === book.id) || kept[0])?.[1];
+  swipeWay.value = way === "x" || way === "y" ? way : "";
+}
+swipeWay.onchange = () => {
+  dropSwipe();
+  clearColumn();
+  if (ready) layout();
+  if (rest?.book === book) Object.assign(rest, { way: swipeWay.value, stale: true });
+  planVisit();
+  const kept = readSwipes().filter((p) => p[0] !== book.id);
+  kept.unshift([book.id, swipeWay.value]);
+  try { localStorage.setItem(swipeKey, JSON.stringify(kept.slice(0, 200))); } catch {}
+};
+// 動かす間だけ、今のページの写しと隣のページを並べた帯を上に重ねる。用紙と筆記の面は動かさない。
+// 隣のページは動かし始めてから描く。書いている間に先回りして描くことはしない。
+// at は並びの基準のページ、off はそこから送った長さ（px）。
+const stripGap = 14;
+function openStrip() {
+  const el = document.createElement("div"), snap = document.createElement("canvas");
+  el.id = "strip";
+  // 今のページは、見えているとおりに写す。拡大していても、位置と細かさが変わらない。
+  snap.width = ink.width;
+  snap.height = ink.height;
+  const c = snap.getContext("2d");
+  c.setTransform(pixelX, 0, 0, pixelY, 0, 0);
+  c.drawImage(base, x, y, W * scale, H * scale);
+  if (sharp) {
+    const r = boxOf(sharp.canvas), d = boxOf(desk);
+    c.drawImage(sharp.canvas, r.left - d.left, r.top - d.top, r.right - r.left, r.bottom - r.top);
+  }
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  c.drawImage(ink, 0, 0);
+  el.append(snap);
+  desk.append(el);
+  strip = { el, at: index, off: 0, tiles: new Map([[page, { el: snap, done: true }]]),
+    sizes: new Map([[page, [W, H]]]), job: null, frame: 0 };
+}
+function closeStrip(s = strip) {
+  if (!s) return;
+  cancelAnimationFrame(s.frame);
+  if (s.job) {
+    s.job.stopped = true;
+    s.job.pdf?.cancel();
+  }
+  for (const t of s.tiles.values()) for (const c of [t.el, ...t.el.querySelectorAll("canvas")]) if (c.width) c.width = 0;
+  s.el.remove();
+  s.closed = true;
+  if (strip === s) strip = null;
+}
+// 画面に出る大きさ。PDFの大きさは描く時に分かるので、それまでは今のページと同じと見なす。
+function shownSize(s, sheet) {
+  const [w, h] = s.sizes.get(sheet) || (sheet.num ? [W, H] : (({ width, height }) => [width, height])(pageSize(null, sheet)));
+  const k = Math.min((desk.clientWidth - 26) / w, (desk.clientHeight - 24) / h);
+  return [w * k, h * k];
+}
+// 横送りの間だけ、画面の幅ごとに隣のページを置く。
+function restOf(s, n) {
+  return (n - s.at) * (desk.clientWidth + stripGap);
+}
+function placeStrip(s) {
+  const span = desk.clientWidth, seen = new Set();
+  const put = (n) => {
+    const sheet = book.pages[n], away = restOf(s, n) - s.off, [w, h] = shownSize(s, sheet);
+    if (Math.abs(away) > span) return Math.abs(away) < span * 2;
+    seen.add(sheet);
+    let tile = s.tiles.get(sheet);
+    if (!tile) {
+      tile = { el: document.createElement("div") };
+      tile.el.style.background = paperColors[paperTone(sheet)];
+      s.tiles.set(sheet, tile);
+      s.el.append(tile.el);
+    }
+    if (tile.el.tagName === "DIV") {
+      Object.assign(tile.el.style, { width: w + "px", height: h + "px",
+        left: (desk.clientWidth - w) / 2 + "px", top: (desk.clientHeight - h) / 2 + "px" });
+    }
+    tile.el.style.transform = "translate(" + away + "px,0)";
+    return true;
+  };
+  for (let n = s.at; n < book.pages.length && put(n); n++);
+  for (let n = s.at - 1; n >= 0 && put(n); n--);
+  // 見えなくなったページの絵は手放す。
+  for (const [sheet, tile] of s.tiles) if (!seen.has(sheet)) {
+    if (s.job?.sheet === sheet) { s.job.stopped = true; s.job.pdf?.cancel(); }
+    for (const c of [tile.el, ...tile.el.querySelectorAll("canvas")]) if (c.width) c.width = 0;
+    tile.el.remove();
+    s.tiles.delete(sheet);
+  }
+  fillStrip(s);
+}
+async function fillStrip(s) {
+  if (s.job || s.closed) return;
+  const next = [...s.tiles].find(([, t]) => !t.done);
+  if (!next) return;
+  const [sheet, tile] = next, job = s.job = { sheet };
+  tile.done = true;
+  try {
+    if (sheet.num && !s.sizes.has(sheet)) {
+      const { width, height } = pageSize(await doc.getPage(sheet.num), sheet);
+      s.sizes.set(sheet, [width, height]);
+    }
+    if (!job.stopped) {
+      const [w, h] = shownSize(s, sheet);
+      const ratio = Math.min(pixelX, pixelY, Math.sqrt(3000000 / (w * h)), 4095 / Math.max(w, h));
+      const canvas = await thumbnail(sheet, job, null, w * ratio, h * ratio);
+      if (canvas && !job.stopped && !s.closed) tile.el.replaceChildren(canvas);
+    }
+  } catch {}
+  s.job = null;
+  if (!s.closed) placeStrip(s);
+}
+function dropSwipe() {
+  swipe = null;
+  closeStrip();
+}
+// held は、流れている帯を指で止めた時。止めた場所から続けて動かせる。
+function startSwipe(e, held = false) {
+  if (held) cancelAnimationFrame(strip.frame);
+  else {
+    // 横は手のひらが残りやすいので、書いた直後の1秒は始めない。
+    if (swipeWay.value !== "x" || finger || performance.now() - lifted < 1000 || W * scale > desk.clientWidth) return;
+  }
+  swipe = { id: e.pointerId, from: pos(e), time: e.timeStamp, going: held, base: held ? strip.off : 0, trail: [] };
+}
+const alongSwipe = (e) => {
+  const [u, v] = pos(e), dx = u - swipe.from[0], dy = v - swipe.from[1];
+  return [dx, dy];
+};
+// 送る動きとして扱った時に true。向きが違えば、今までの用紙の移動に任せる。
+function moveSwipe(e) {
+  const [d, off] = alongSwipe(e);
+  if (!swipe.going) {
+    if (Math.hypot(d, off) < 12) return true;
+    if (Math.abs(d) < 1.5 * Math.abs(off)) {
+      swipe = null;
+      return false;
+    }
+    swipe.going = true;
+    openStrip();
+  }
+  swipe.trail.push([e.timeStamp, d]);
+  while (swipe.trail.length > 2 && e.timeStamp - swipe.trail[0][0] > 80) swipe.trail.shift();
+  // 先頭と末尾の先では少しだけ動かし、離すと戻す。ページは足さない。
+  const s = strip, want = swipe.base - d, reach = 1;
+  const low = restOf(s, Math.max(0, s.at - reach)), high = restOf(s, Math.min(book.pages.length - 1, s.at + reach));
+  s.off = want < low ? low + (want - low) / 5 : want > high ? high + (want - high) / 5 : want;
+  placeStrip(s);
+  return true;
+}
+function endSwipe(e) {
+  const { going, time, trail } = swipe, [d] = alongSwipe(e), s = strip;
+  swipe = null;
+  if (!going || !s) return;
+  let to = s.at;
+  if (e.type === "pointerup" && !$("editor").inert) {
+    const [t0, d0] = trail[0] || [0, 0], [t1, d1] = trail.at(-1) || [0, 0];
+    // 止めてから離した時は、勢いを数えない。
+    const speed = t1 > t0 && e.timeStamp - t1 < 60 ? Math.max(-4, Math.min(4, (d0 - d1) / (t1 - t0))) : 0;
+    // 横で引き返しながら離した時は、反対の隣へは送らず元に戻す。
+    const goal = speed * d > 0 ? 0 : s.off + speed * 250, way = Math.sign(goal), last = 1;
+    while (way && Math.abs(to - s.at) < last && book.pages[to + way] &&
+        Math.abs(restOf(s, to + way) - goal) < Math.abs(restOf(s, to) - goal)) to += way;
+    // 半分まで動いていなくても、十分な長さか、短く払った時は隣へ送る。
+    const far = Math.min(180, (desk.clientWidth) / 4), side = Math.sign(-d);
+    if (to === s.at && side && speed * side > -0.1 && book.pages[to + side] &&
+        (Math.abs(d) >= far || (Math.abs(d) >= 40 && e.timeStamp - time < 300))) to += side;
+  }
+  // 行き先のページは流れている間に開き始める。着いた時にはすぐ書け、途中でペンが着いても帯を外すだけで済む。
+  let opened = ready;
+  if (to !== index) {
+    opened = false;
+    strip = null;
+    show(to).finally(() => { opened = true; });
+    strip = s;
+  }
+  s.off -= restOf(s, to);
+  s.at = to;
+  const from = s.off, began = performance.now(), took = Math.min(620, 220 + Math.abs(from) / 5);
+  (function step() {
+    if (s.closed) return;
+    const t = Math.min(1, (performance.now() - began) / took);
+    s.off = from * (1 - t) ** 3;
+    if (t === 1 && (opened || performance.now() - began > 4000)) return closeStrip(s);
+    if (t < 1 || s.off) placeStrip(s);
+    s.frame = requestAnimationFrame(step);
+  })();
+}
+$("add").onclick = async () => {
+  if (!ready || inserting || !letGo()) return;
+  const original = page;
+  const choice = await ask("次のページに追加", [], undefined, original);
+  if (!choice || page !== original) return;
+  book.pages.splice(index + 1, 0, { ...choice[1], pageId: uid(), items: [] });
+  save();
+  show(index + 1);
+};
+function paperSettings() {
+  return { dots: !!page.dots, tone: paperTone(page) };
+}
+function applyPaper(settings) {
+  Object.assign(page, settings);
+  fillPaper();
+  draw();
+  save();
+}
+$("paperSettings").onclick = async () => {
+  if (!ready || inserting || !letGo() || (page.num && !page.margin)) return;
+  const original = page;
+  const choice = await ask(page.num ? "PDFの余白" : "このページの台紙", [], undefined, page, true);
+  if (!choice || page !== original) return;
+  const previous = paperSettings(), next = choice[1];
+  if (previous.dots === next.dots && previous.tone === next.tone) return;
+  history.push({ paper: previous, pending: cutPage ? clip : null });
+  if (history.length > 40) history.shift();
+  redo = [];
+  applyPaper(next);
+};
+// 縦は編集中の用紙の左上を基準に前後を並べる。隣を選んだ時も画面上の位置を保つ。
+let neighbors = new Map();
+let paperSizes = new WeakMap(), glide = 0, columnDrag = null, columnRest = 0;
+// 隣の絵と書く用紙を同じ画素の位置に置く。止まって差し替えた時に、線の濃さが変わらないようにする。
+const snapX = (v) => Math.round(v * pixelX) / pixelX, snapY = (v) => Math.round(v * pixelY) / pixelY;
+const continuous = () => swipeWay.value === "y";
+function stopColumn() {
+  if (glide && page) $("pages").value = index;
+  cancelAnimationFrame(glide);
+  glide = 0;
+  columnRest = 0;
+  columnDrag = null;
+}
+function freeNeighbor(tile) {
+  tile.stopped = true;
+  tile.pdf?.cancel();
+  tile.el.remove();
+  if (tile.canvas) tile.canvas.width = 0;
+  if (tile.held) tile.held.width = 0;
+  if (tile.under) tile.under.width = 0;
+  neighbors.delete(tile.sheet);
+}
+function clearColumn() {
+  stopColumn();
+  for (const t of neighbors.values()) freeNeighbor(t);
+}
+function pageRect(n) {
+  const sheet = book.pages[n], dw = desk.clientWidth, dh = desk.clientHeight;
+  const {width, height} = paperSizes.get(sheet) || (sheet.num && !sheet.margin ? {width:W,height:H} : pageSize(null,sheet));
+  const k = Math.min((dw-26)/width,(dh-24)/height)*zoom;
+  const w = width*k, h = height*k;
+  const left = snapX(w <= dw ? (dw-w)/2 : Math.min(10,Math.max(dw-w-10,dw/2-(dw/2-x)*w/(W*scale))));
+  return {sheet,n,w,h,left,k};
+}
+// 一度に画面の周辺だけをたどる。異なる用紙サイズをそれぞれの倍率で扱う。
+function columnRects() {
+  const rows = [{sheet:page,n:index,w:W*scale,h:H*scale,left:x,top:y,k:scale}];
+  for (const dir of [1,-1]) {
+    let edge = dir>0 ? y+H*scale : y;
+    for (let n=index+dir; book.pages[n] && rows.length<17; n+=dir) {
+      if (dir>0 ? edge>desk.clientHeight : edge<0) break;
+      const rect = pageRect(n);
+      rect.top = snapY(dir>0 ? edge+stripGap : edge-stripGap-rect.h);
+      rows.push(rect);
+      edge = dir>0 ? rect.top+rect.h : rect.top;
+    }
+  }
+  return rows;
+}
+// 書く用紙を隣へ移す時、離れるページの見えている所を写しておく。隣の絵ができるまで白紙にしない。
+let leaving = null;
+function holdPage() {
+  const l = Math.max(0,x), t = Math.max(0,y), r = Math.min(desk.clientWidth,x+W*scale), b = Math.min(desk.clientHeight,y+H*scale);
+  if (!ready || r-l<1 || b-t<1) return null;
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.ceil(Math.ceil(r-l)*pixelX);
+  canvas.height = Math.ceil(Math.ceil(b-t)*pixelY);
+  canvas.style.cssText = "left:"+(l-x)+"px;top:"+(t-y)+"px;width:"+canvas.width/pixelX+"px;height:"+canvas.height/pixelY+"px";
+  const c = canvas.getContext("2d");
+  c.setTransform(pixelX,0,0,pixelY,-l*pixelX,-t*pixelY);
+  c.drawImage(base,x,y,W*scale,H*scale);
+  if (sharp) {
+    const q = boxOf(sharp.canvas), d = boxOf(desk);
+    c.drawImage(sharp.canvas,q.left-d.left,q.top-d.top,q.right-q.left,q.bottom-q.top);
+  }
+  c.setTransform(1,0,0,1,0,0);
+  c.drawImage(ink,-l*pixelX,-t*pixelY);
+  return {sheet:page,canvas};
+}
+function visibleArea(r) {
+  return Math.max(0,Math.min(desk.clientHeight,r.top+r.h)-Math.max(0,r.top)) *
+    Math.max(0,Math.min(desk.clientWidth,r.left+r.w)-Math.max(0,r.left));
+}
+function widest(rows) {
+  return rows.reduce((best,r)=>visibleArea(r)>visibleArea(best) ? r : best);
+}
+function limitColumn() {
+  const dh = desk.clientHeight;
+  for (const r of columnRects()) {
+    if (r.n===0) y -= Math.max(0,r.top-Math.max(10,(dh-r.h)/2));
+    if (r.n===book.pages.length-1) y += Math.max(0,Math.min(dh-10,(dh+r.h)/2)-r.top-r.h);
+  }
+}
+async function loadNeighbor(tile) {
+  const {sheet} = tile;
+  try {
+    if (sheet.num) {
+      tile.source = await doc.getPage(sheet.num);
+      if (tile.stopped) return;
+      paperSizes.set(sheet,pageSize(tile.source,sheet));
+      placeColumn();
+    }
+    if (tile.stopped) return;
+    const {w,h} = tile.rect;
+    const ratio = Math.min(pixelX,pixelY,Math.sqrt(2000000/(w*h)),4095/Math.max(w,h));
+    tile.ratio = ratio;
+    const canvas = await thumbnail(sheet,tile,null,w*ratio,h*ratio);
+    if (tile.stopped || !canvas) return;
+    tile.loadedWidth = w;
+    tile.canvas = canvas;
+    // 端数を引き伸ばすと全体がにじむので、描いた画素のままの大きさで置く。
+    canvas.style.width = canvas.width/ratio+"px";
+    canvas.style.height = canvas.height/ratio+"px";
+    tile.el.replaceChildren(canvas);
+    if (tile.held) tile.held.width = 0;
+    tile.held = null;
+  } catch {
+    if (!tile.stopped) tile.el.textContent = "隣のページを表示できません";
+  }
+}
+function placeColumn() {
+  if (!continuous() || !ready) return;
+  const rows = columnRects(), visible = rows.filter(r=>r.n!==index && visibleArea(r)>0).slice(0,6);
+  for (const t of neighbors.values()) {
+    if (!visible.some(r=>r.sheet===t.sheet) || t.items!==t.sheet.items || t.count!==t.sheet.items.length) freeNeighbor(t);
+  }
+  for (const rect of visible) {
+    const {sheet,w,h,left,top} = rect;
+    let tile = neighbors.get(sheet);
+    const fresh = !tile;
+    if (!tile) {
+      const el = document.createElement("div");
+      el.className = "neighbor";
+      el.style.background = paperColors[paperTone(sheet)];
+      desk.prepend(el);
+      tile = {sheet,el,items:sheet.items,count:sheet.items.length};
+      neighbors.set(sheet,tile);
+      if (leaving?.sheet === sheet) {
+        el.append(tile.held = leaving.canvas);
+        leaving = null;
+      }
+    }
+    tile.rect = rect;
+    Object.assign(tile.el.style,{width:w+"px",height:h+"px",transform:"translate("+left+"px,"+top+"px)"});
+    if (fresh) loadNeighbor(tile);
+    else if (tile.canvas && Math.abs(w/tile.loadedWidth-1)>.2 && !fingers.size && !glide) {
+      freeNeighbor(tile);
+      requestAnimationFrame(placeColumn);
+    }
+  }
+  if (columnDrag || glide) $("pages").value = widest(rows).n;
+}
+function focusRow(rect) {
+  if (!rect || rect.n===index || active!==null || cropping || inserting) return;
+  const tile = neighbors.get(rect.sheet);
+  if (!tile || (rect.sheet.num && !tile.source)) return;
+  show(rect.n,tile);
+}
+function focusVisible() {
+  if (!continuous() || !ready || active!==null || $("editor").inert) return;
+  focusRow(widest(columnRects()));
+  $("pages").value = index;
+}
+// 止まった時に書く用紙へ替える。画像のあるページは先に読み、画像が一瞬消えないようにする。
+// 待つ間にペンが着いた時は、これまでどおりその場で替わる。
+async function settleColumn() {
+  if (!continuous() || !ready || active!==null || $("editor").inert) return;
+  const {sheet,n} = widest(columnRects()), v = version;
+  const missing = n===index ? [] : sheet.items.filter(s=>s.id && !recentImages.get(s.id)?.deref());
+  if (missing.length && typeof WeakRef==="function") {
+    const kept = await Promise.all(missing.map(s=>db("files",s.id).then(loadImage).catch(()=>null)));
+    if (v!==version || glide || columnDrag) return;
+    kept.forEach((img,i)=>{ if (img) recentImages.set(missing[i].id,new WeakRef(img)); });
+    focusVisible();
+    kept.length = 0;
+    return;
+  }
+  focusVisible();
+}
+function scrollColumn(dx,dy) {
+  // PDFの寸法がまだ無い時は、読めた範囲の外まで流して真っ白にしない。
+  const edge = book.pages[index + (dy<0 ? 1 : -1)];
+  if (edge?.num && !neighbors.get(edge)?.source) {
+    if (dy<0) dy = Math.max(dy,Math.min(0,40-y-H*scale));
+    else dy = Math.min(dy,Math.max(0,desk.clientHeight-y-40));
+  }
+  const goal = y + dy + columnRest;
+  x += dx;
+  y = goal;
+  layout();
+  // 画素に合わせた端数は次に回す。ゆっくり動かしても遅れない。
+  columnRest = Math.abs(goal-y) <= .51/pixelY ? goal-y : 0;
+  // 長く払った場合も、基準を近くに保って計算量を一定にする。
+  if (y+H*scale<0 || y>desk.clientHeight) focusVisible();
+}
+function endColumn(e) {
+  const drag = columnDrag;
+  columnDrag = null;
+  const [first,last] = [drag.trail[0],drag.trail.at(-1)];
+  if (!first || e.type!=="pointerup" || e.timeStamp-last[0]>75 || last[0]<=first[0]) return settleColumn();
+  let speed = Math.max(-4,Math.min(4,(last[1]-first[1])/(last[0]-first[0])));
+  let time = performance.now();
+  function coast(now) {
+    if (!ready || active!==null || fingers.size || !continuous() || $("editor").inert || Math.abs(speed)<.04) {
+      glide = 0;
+      return settleColumn();
+    }
+    const dt = Math.min(50,Math.max(0,now-time)), decay = Math.exp(-dt/235);
+    time = now;
+    const old = y+columnRest, before = index;
+    scrollColumn(0,speed*235*(1-decay));
+    speed *= decay;
+    if (dt && index===before && Math.abs(y+columnRest-old)<.01) speed = 0;
+    glide = requestAnimationFrame(coast);
+  }
+  glide = requestAnimationFrame(coast);
+}
+
+function layout() {
+  if (contact) contact.rect = null;
+  hideEdit();
+  scale =
+    Math.min((desk.clientWidth - 26) / W, (desk.clientHeight - 24) / H) * zoom;
+  const limit = (offset, size, total) =>
+    size <= total
+      ? (total - size) / 2
+      : Math.min(10, Math.max(total - size - 10, offset));
+  x = limit(x, W * scale, desk.clientWidth);
+  if (continuous() && !cropping) {
+    limitColumn();
+    x = snapX(x);
+    y = snapY(y);
+  } else y = limit(y, H * scale, desk.clientHeight);
+  paper.style.transform =
+    "translate(" + x + "px," + y + "px) scale(" + scale + ")";
+  placeCrop();
+  if (ready) {
+    placeColumn();
+    draw();
+    planSharp();
+  }
+  if (!visiting) $("fit").textContent = Math.round(zoom * 100) + "%";
+}
+let fittedWidth, fittedHeight;
+function fit() {
+  fittedWidth=desk.clientWidth;
+  fittedHeight=desk.clientHeight;
+  zoom = 1;
+  x = y = 0;
+  if (continuous()) {
+    stopColumn();
+    y = (desk.clientHeight - H*Math.min((desk.clientWidth-26)/W,(desk.clientHeight-24)/H))/2;
+  }
+  layout();
+}
+$("fit").onclick = fit;
+const deskSize = new ResizeObserver(() => {
+  if (rest && (rest.fittedWidth !== rest.desk.clientWidth || rest.fittedHeight !== rest.desk.clientHeight)) {
+    rest.stale = true;
+    planVisit(0);
+  }
+  // ページを開いた直後の同寸の初回通知で画像待ちの描画をやり直さない。
+  if (ready && (fittedWidth!==desk.clientWidth || fittedHeight!==desk.clientHeight)) {
+    dropSwipe();
+    fit();
+  }
+});
+deskSize.observe(desk);
+let tool = "pen",
+  color,
+  width,
+  finger = false;
+function button(bar, icon, label, fn) {
+  const el = document.createElement("button");
+  el.title = label;
+  el.setAttribute("aria-label", label);
+  el.innerHTML = '<i data-lucide="' + icon + '"></i>';
+  el.onclick = fn;
+  $(bar).append(el);
+  return el;
+}
+const buttons = {};
+// 色と太さは、ペンと蛍光ペンで別々に覚える。ノートやZIPには入れず、この端末の設定に残す。
+const kitKey = "sora.pens.v1", inkColors = ["#192c44", "#2563d7", "#df454a", "#219276", "#ffcf23"], inkWidths = [2, 4, 7, 12];
+const kits = { pen: { color: "#192c44", width: 4 }, marker: { color: "#ffcf23", width: 4 } };
+try {
+  const kept = JSON.parse(localStorage.getItem(kitKey));
+  for (const k in kits) {
+    if (inkColors.includes(kept?.[k]?.color)) kits[k].color = kept[k].color;
+    if (inkWidths.includes(kept?.[k]?.width)) kits[k].width = kept[k].width;
+  }
+  if (kept?.marker?.straight === true) kits.marker.straight = true;
+} catch {}
+// 消しゴムや投げ縄の間は、最後に使ったほうの色と太さを出しておく。
+let kit = "pen", showKit = () => {};
+function changeKit(change) {
+  Object.assign(kits[kit], change);
+  try { localStorage.setItem(kitKey, JSON.stringify(kits)); } catch {}
+  showKit();
+}
+// 消しゴムを使い終えたら前の道具に戻すか。初めは戻さない。
+const returnKey = "sora.eraser.v1";
+let autoReturn = false, beforeErase = "pen";
+try { autoReturn = localStorage.getItem(returnKey) === "return"; } catch {}
+// 消しゴムで、触れた所だけを消すか。初めは今までどおり一画ごと。
+const partKey = "sora.eraseMode.v1";
+let erasePart = false;
+try { erasePart = localStorage.getItem(partKey) === "part"; } catch {}
+function choose(t) {
+  if (ready) finish();
+  if (group || tool === "lasso") clear(preview);
+  if (t === "erase" && tool !== "erase") beforeErase = tool;
+  tool = t;
+  // 図形の色と太さは、ペンと同じものを使う。
+  if (kits[t]) kit = t;
+  else if (t === "shape") kit = "pen";
+  showKit();
+  setGroup();
+  for (const k in buttons) buttons[k].classList.toggle("active", k === t);
+  // 投げ縄の設定は投げ縄の間だけ出し、並びを画面の幅に収める。
+  settings.hidden = t !== "lasso";
+  if (ready) draw();
+}
+for (const [t, i, l] of [
+  ["pen", "pen-tool", "ペン"],
+  ["marker", "highlighter", "蛍光ペン"],
+  ["shape", "shapes", "図形"],
+  ["erase", "eraser", "線を消す"],
+  ["lasso", "lasso-select", "投げ縄"],
+])
+  buttons[t] = button("tools", i, l, () => {
+    // 使っているペンや蛍光ペンをもう一度押すと、登録したペンの列を出し入れする。
+    if (kits[t] && tool === t && !group) togglePenBar();
+    else choose(t);
+  });
+const menu = $("lassoMenu"),
+  pickInk = $("pickInk"),
+  pickImages = $("pickImages"),
+  rectangle = $("rectangle");
+const prefKey = "sora.lasso.v1";
+try {
+  const prefs = JSON.parse(localStorage.getItem(prefKey));
+  if (prefs && (prefs.ink === true || prefs.images === true)) {
+    pickInk.checked = !!prefs.ink;
+    pickImages.checked = !!prefs.images;
+    if (prefs.rectangle) rectangle.checked = true;
+  }
+} catch {}
+const settings = button("tools", "chevron-down", "投げ縄の設定", () => {
+  choose("lasso");
+  const box = boxOf(buttons.lasso);
+  menu.style.left = Math.max(8, Math.min(innerWidth / unit - 300, box.left)) + "px";
+  menu.style.top =
+    Math.max(8, Math.min(innerHeight / unit - 450, box.bottom + 6)) + "px";
+  menu.showModal();
+});
+settings.setAttribute("aria-haspopup", "dialog");
+$("lassoDone").onclick = () => menu.close();
+menu.onclick = (e) => {
+  const r = boxOf(menu), u = e.clientX / unit, v = e.clientY / unit;
+  if (
+    e.target === menu &&
+    (u < r.left || u > r.right || v < r.top || v > r.bottom)
+  )
+    menu.close();
+};
+menu.onchange = (e) => {
+  if (!pickInk.checked && !pickImages.checked)
+    (e.target === pickInk ? pickImages : pickInk).checked = true;
+  try {
+    localStorage.setItem(
+      prefKey,
+      JSON.stringify({
+        ink: pickInk.checked,
+        images: pickImages.checked,
+        rectangle: rectangle.checked,
+      }),
+    );
+  } catch {}
+};
+let group = null,
+  clip = null,
+  loop = null,
+  delta = null,
+  anchor = null;
+const layers = $("layers");
+let unlockTarget = null,
+  pastePoint = null,
+  cutPage = null,
+  awayCut = null,
+  holdTimer = 0;
+function stopHold() {
+  if (holdTimer) clearTimeout(holdTimer);
+  holdTimer = 0;
+}
+function hideEdit() {
+  unlockTarget = null;
+  stopHold();
+  if (!layers.hidden) layers.hidden = true;
+  pastePoint = null;
+}
+function cutting(s) {
+  return cutPage === page && clip?.members.has(s);
+}
+// 最後のカットはペーストまたは次のカットまで保留する。
+function clearCut() {
+  if (!cutPage && !awayCut) return;
+  awayCut = null;
+  cutPage = null;
+  clip = null;
+  $("cancelCut").hidden = true;
+  syncGroup();
+}
+function cancelCut() {
+  const repaint = page === cutPage;
+  if (rest && rest.page === cutPage) rest.stale = true;
+  clearCut();
+  planVisit();
+  hideEdit();
+  if (repaint) repaintInk();
+}
+$("cancelCut").onclick = () => {
+  if (canUseClipboard()) cancelCut();
+};
+const cutInk = button("quickEdit", "scissors", "カット", () => {
+  if (!canUseClipboard() || !group) return;
+  if (awayCut) clearCut();
+  if (cutPage && !book.pages.includes(cutPage)) cancelCut();
+  if (cutPage) {
+    // 次のカットで前の分だけを確定。別ページでも今の履歴から戻せる。
+    const source = cutPage;
+    const remaining = source.items.filter((s) => !clip.members.has(s));
+    if (source.items.length - remaining.length !== clip.lines.length) {
+      cancelCut();
+      return alert("元のページが変わったためカットを中止しました。");
+    }
+    clearCut();
+    checkpoint(source === page ? null : source);
+    source.items = remaining;
+    save();
+  }
+  clip = group;
+  cutPage = page;
+  $("cancelCut").hidden = false;
+  setGroup();
+  clear(preview);
+  repaintInk();
+});
+const copyInk = button("quickEdit", "copy", "コピー", () => {
+  if (!canUseClipboard() || !group) return;
+  if (cutPage || awayCut) cancelCut();
+  // 確定済みの線と配置は編集時に置き換える。冊子・画像本体は保持しない。
+  clip = { ...group, origin: book.id };
+  syncGroup();
+  showEdit();
+});
+$("clearCopy").onclick = () => {
+  if (!$("editor").hidden || cutPage) return;
+  clearCut();
+  clip = null;
+  $("copyNotice").hidden = true;
+  syncGroup();
+};
+function canUseClipboard() {
+  return (
+    ready &&
+    active === null &&
+    !fingers.size &&
+    !inserting &&
+    !$("editor").inert
+  );
+}
+const pasteInk = button(
+  "quickEdit",
+  "clipboard-paste",
+  "ペースト",
+  pasteSelection,
+);
+const deleteInk = button("quickEdit", "trash-2", "削除", () => {
+  if (!canUseClipboard() || !group) return;
+  const remaining = page.items.filter((s) => !group.members.has(s));
+  if (page.items.length - remaining.length !== group.lines.length) return;
+  // 選択外の保留中のカットやコピー、共有している添付には触れない。
+  checkpoint(null, true);
+  page.items = remaining;
+  setGroup();
+  clear(preview);
+  repaintInk();
+  save();
+});
+deleteInk.id = "deleteInk";
+$("pasteHere").onclick = pasteSelection;
+// カットした線が反対側のノートにある時は、両方を保存してから、2冊を同じ取引で書き換える。
+async function cutFromRest() {
+  const from = cutPage, home = rest?.book;
+  const v = version;
+  $("editor").inert = true;
+  const ok = home?.pages.includes(from) && (await settled(rest.writer));
+  $("editor").inert = false;
+  if (!ok || v !== version || cutPage !== from) return false;
+  const slots = [];
+  from.items.forEach((s, i) => { if (clip.members.has(s)) slots.push(i); });
+  if (slots.length !== clip.lines.length) return false;
+  const { id, time, revision } = home;
+  awayCut = { id, time, revision, index: home.pages.indexOf(from), slots, lines: slots.map((i) => from.items[i]) };
+  cutPage = null;
+  return true;
+}
+async function pasteSelection() {
+  if (!canUseClipboard()) return;
+  if (cutPage && !book.pages.includes(cutPage) && !(await cutFromRest())) {
+    cancelCut();
+    return alert("移動元を保存できないためカットを中止しました。");
+  }
+  const center = (size, offset, extent) =>
+    Math.min(size, Math.max(0, (extent / 2 - offset) / scale));
+  if (!clip) return;
+  const w = clip.r - clip.l,
+    h = clip.b - clip.t;
+  const across = !cutPage && (!!awayCut || clip.origin !== book.id);
+  const k = clip.images || across ? Math.min(1, W / w, H / h) : 1;
+  if (w * k > W + 1e-6 || h * k > H + 1e-6)
+    return alert("このページに入りません。");
+  if (across && !awayCut && clip.images) {
+    // files は追記専用。添付を複製せず、参照先が全て揃ってから一括で貼る。
+    const copied = clip, v = version, at = pastePoint;
+    const ids = new Set(clip.lines.filter((s) => s.id).map((s) => s.id));
+    $("editor").inert = true;
+    try {
+      for (const id of ids)
+        if (!(await readFile(id))?.size) throw Error();
+    } catch {
+      return alert("コピーした画像を確認できないため、貼り付けませんでした。");
+    } finally {
+      $("editor").inert = false;
+    }
+    if (v !== version || copied !== clip || at !== pastePoint || !canUseClipboard())
+      return;
+  }
+  const place = (c, size, limit) =>
+    Math.max(0, Math.min(limit - size, c - size / 2));
+  const [px, py] = pastePoint ?? [
+    center(W, x, desk.clientWidth),
+    center(H, y, desk.clientHeight),
+  ];
+  let a = place(px, w * k, W);
+  let b = place(py, h * k, H);
+  if (clip.images && !pastePoint && !cutPage && !awayCut) {
+    const first = clip.lines.find((s) => s.id);
+    const ox = (first.x - clip.l) * k,
+      oy = (first.y - clip.t) * k;
+    const copies = page.items.filter((s) => s.id === first.id);
+    const step = 24 / scale,
+      dx = a > (W - w * k) / 2 ? -step : step,
+      dy = b > (H - h * k) / 2 ? -step : step;
+    while (
+      copies.some(
+        (s) => Math.abs(s.x - a - ox) < 1 && Math.abs(s.y - b - oy) < 1,
+      )
+    ) {
+      const nx = Math.max(0, Math.min(W - w * k, a + dx)),
+        ny = Math.max(0, Math.min(H - h * k, b + dy));
+      if (nx === a && ny === b) break;
+      a = nx;
+      b = ny;
+    }
+  }
+  return placeInk(clip, [a - clip.l * k, b - clip.t * k, k], true);
+}
+const snapKey = "sora.snap.v1";
+let snapEnabled = false,
+  snapping = null;
+try {
+  snapEnabled = window.localStorage.getItem(snapKey) === "1";
+} catch {}
+function toggleSnap() {
+  if (!group || !canUseClipboard()) return;
+  snapEnabled = !snapEnabled;
+  syncGroup();
+  try {
+    window.localStorage.setItem(snapKey, snapEnabled ? "1" : "0");
+  } catch {}
+}
+const magnet = button("tools", "magnet", "スナップ", (e) => {
+  // キーボード・支援技術とマウスは通常のクリックを使う。
+  if (!e.detail || !directTap) toggleSnap();
+  directTap = null;
+});
+magnet.id = "magnet";
+let directTap = null;
+magnet.onpointerdown = (e) => {
+  if (!e.isPrimary) return;
+  directTap =
+    e.pointerType === "touch" || e.pointerType === "pen"
+      ? { id: e.pointerId, group }
+      : null;
+};
+magnet.onpointercancel = () => {
+  directTap = null;
+};
+magnet.onpointerup = (e) => {
+  if (directTap?.id !== e.pointerId || directTap.group !== group) return;
+  if (magnet.contains(document.elementFromPoint(e.clientX, e.clientY)))
+    toggleSnap();
+};
+
+// 旧版にも残る点列だけで判別する。整形済みの折れ線は各頂点に同じ点を3つ置いている。
+const sameXY = (a,b) => a[0]===b[0] && a[1]===b[1];
+function controls(s) {
+  if (!s?.fixed || s.marker || s.inkMode || !s.pts) return;
+  const pts = s.pts, n = pts.length-1;
+  if (n===1) return {nodes:pts};
+  if (n<5 || n>10000) return;
+  if (sameXY(pts[0],pts[1])) {
+    const nodes = [];
+    for (let i=0;i<=n-2;i++) {
+      if (sameXY(pts[i],pts[i+1]) && sameXY(pts[i],pts[i+2])) {
+        nodes.push(pts[i]);
+        i+=2;
+      }
+    }
+    if (nodes.length<3 || nodes.length>8 || !sameXY(nodes.at(-1),pts[n])) return;
+    const closed = sameXY(nodes[0],nodes.at(-1));
+    if (closed) nodes.pop();
+    // 同じ頂点を複数回通る矢印には自由変形を出さない。
+    if (nodes.some((v,i)=>nodes.slice(0,i).some(p=>sameXY(p,v)))) return;
+    return {nodes,closed};
+  }
+  if (n<24 || !sameXY(pts[0],pts[n])) return;
+  // 楕円の中心と直交する2軸を復元。自由な手描きを楕円に置き換えない。
+  const center = [0,1].map(j=>pts.slice(0,n).reduce((sum,p)=>sum+p[j],0)/n);
+  const theta = 2*Math.PI/n;
+  const axes = [0,1].map(i=>center.map((c,j)=>i
+    ? (pts[1][j]-c-(pts[0][j]-c)*Math.cos(theta))/Math.sin(theta)
+    : pts[0][j]-c));
+  const ellipse = (t,ab) => center.map((c,j)=>c+ab[0][j]*Math.cos(t)+ab[1][j]*Math.sin(t));
+  if (!pts.every(([a,b],i)=>{
+    const [u,v] = ellipse(i*theta,axes);
+    return Math.hypot(a-u,b-v)<.001;
+  })) return;
+  return {nodes:[0,1,2,3].map(i=>ellipse(i*Math.PI/2,axes)),axes,center,ellipse};
+}
+function reshape(model,i,p) {
+  const {nodes,closed,axes,center,ellipse} = model;
+  if (axes) {
+    const axis = axes[i%2], len = Math.hypot(...axis);
+    if (len<.01) return;
+    const along = ((p[0]-center[0])*axis[0]+(p[1]-center[1])*axis[1])*(i<2?1:-1)/len;
+    const next = axes.slice();
+    next[i%2] = axis.map(v=>v*Math.max(2,along)/len);
+    const count = Math.max(24,Math.ceil(2*Math.PI*Math.max(...next.map(a=>Math.hypot(...a)))/3.9));
+    return Array.from({length:count+1},(_,k)=>[...ellipse((k%count)*2*Math.PI/count,next),1]);
+  }
+  const next = nodes.slice();
+  next[i] = [p[0],p[1],1];
+  if (next.some((q,j)=>i!==j && Math.hypot(q[0]-p[0],q[1]-p[1])<2)) return;
+  return next.length===2 ? next : denseLine(closed ? [...next,next[0]] : next);
+}
+// 偶然交差しただけの線は結合しない。順・引いた方向を問わず、端が近い3組だけ。
+function triangleOf(lines) {
+  if (lines.length!==3 || lines.some(s=>s.pts?.length!==2 || !s.fixed || s.marker || s.inkMode ||
+      s.c!==lines[0].c || s.w!==lines[0].w)) return;
+  const [a,b] = lines[0].pts;
+  const distance = (p,q)=>Math.hypot(p[0]-q[0],p[1]-q[1]);
+  const tolerance = Math.min(16/scale,...lines.map(s=>distance(...s.pts)*.2));
+  const midpoint = (p,q)=>[(p[0]+q[0])/2,(p[1]+q[1])/2,1];
+  for (const j of [1,2]) for (const k of [0,1]) for (const l of [0,1]) {
+    const c = lines[j].pts[k], d = lines[j].pts[1-k];
+    const e = lines[3-j].pts[l], f = lines[3-j].pts[1-l];
+    if (Math.max(distance(b,c),distance(d,e),distance(f,a))>tolerance) continue;
+    const u = midpoint(a,f), v = midpoint(b,c), w = midpoint(d,e);
+    const area = Math.abs((v[0]-u[0])*(w[1]-u[1])-(v[1]-u[1])*(w[0]-u[0]));
+    if (area>Math.max(distance(u,v),distance(v,w),distance(w,u))*6/scale)
+      return denseLine([u,v,w,u]);
+  }
+}
+let nodesMode = null, nodeDrag = null;
+function nodeAt(a,b) {
+  let best = 18/scale, found = -1;
+  nodesMode?.nodes.forEach(([u,v],i)=>{
+    const distance = Math.hypot(u-a,v-b);
+    if (distance<best) { best = distance; found = i; }
+  });
+  return found;
+}
+function replaceShape(pts) {
+  if (!canUseClipboard() || !group || !pts || group.lines.some(s=>cutting(s) || !page.items.includes(s))) return;
+  const first = group.lines[0], shape = {...first,pts};
+  checkpoint(null,true);
+  page.items = page.items.filter(s=>!group.members.has(s) || s===first).map(s=>s===first ? shape : s);
+  setGroup();
+  clear(preview);
+  repaintInk();
+  save();
+}
+const editNodes = document.createElement("button");
+editNodes.id = "editNodes";
+$("quickEdit").append(editNodes);
+editNodes.onclick = () => {
+  if (!group || !canUseClipboard()) return;
+  if (group.lines.length===3) return replaceShape(triangleOf(group.lines));
+  nodesMode = controls(group.lines[0]);
+  hideEdit();
+  outline();
+};
+function movedNodes(p) {
+  const original = nodesMode.nodes[nodeDrag.i];
+  const to = [W,H].map((limit,j)=>Math.max(0,Math.min(limit,original[j]+p[j]-start[j])));
+  return reshape(nodesMode,nodeDrag.i,to);
+}
+
+// 選んだ線の色だけを変える。形・太さ・順番と、一緒に選んだ画像はそのまま。
+const colorInk = button("quickEdit", "palette", "色", () => showEdit(null, "color"));
+colorInk.id = "colorInk";
+const colorMenu = document.createElement("div");
+colorMenu.id = "colorMenu";
+colorMenu.hidden = true;
+layers.append(colorMenu);
+button("colorMenu", "chevron-left", "戻る", () => showEdit());
+const paints = inkColors.map((c, i) => {
+  const b = document.createElement("button"), dot = document.createElement("span");
+  b.title = ["黒", "青", "赤", "緑", "黄"][i] + "にする";
+  b.setAttribute("aria-label", b.title);
+  dot.style.background = c;
+  b.append(dot);
+  b.onclick = () => recolor(c);
+  colorMenu.append(b);
+  return b;
+});
+function recolor(c) {
+  if (layers.hidden || !canUseClipboard() || !group?.lines.some((s) => s.pts && s.c !== c)) return;
+  const next = new Map(group.lines.map((s) => [s, s.pts && s.c !== c ? { ...s, c } : s]));
+  if (group.lines.some((s) => cutting(s) || !page.items.includes(s))) return;
+  checkpoint(null, true);
+  page.items = page.items.map((s) => next.get(s) ?? s);
+  // 形は同じなので、描くための計算は使い回す。
+  for (const [from, to] of next) if (from !== to && paths.has(from)) paths.set(to, paths.get(from));
+  setGroup([...next.values()], group.path);
+  showEdit(null, "color");
+  repaintInk();
+  save();
+}
+// 線を選択の中心で回す。「回転」を押している間だけ回転のつまみを出し、拡大のつまみは隠す。
+// 大きさを変えるつもりで回ることも、回すつもりで大きさが変わることも無いようにする。
+const turnInk = button("quickEdit", "rotate-cw", "回転", () => showEdit(null, "turn"));
+turnInk.id = "turnInk";
+const turnMenu = document.createElement("div");
+turnMenu.id = "turnMenu";
+turnMenu.hidden = true;
+layers.append(turnMenu);
+button("turnMenu", "chevron-left", "戻る", () => showEdit());
+const turnAngle = document.createElement("input");
+turnAngle.id = "turnAngle";
+turnAngle.type = "number";
+turnAngle.step = "any";
+turnAngle.title = "角度（右回り）";
+turnAngle.setAttribute("aria-label", turnAngle.title);
+turnAngle.onchange = () => turnTo(turnAngle.value === "" ? NaN : +turnAngle.value);
+turnAngle.onkeydown = (e) => { if (e.key === "Enter") turnAngle.blur(); };
+for (const [angle, label, title] of [[-90, "↺90°", "左に90度"], [-1, "↺1°", "左に1度"], [0], [1, "↻1°", "右に1度"], [90, "↻90°", "右に90度"]]) {
+  if (!angle) {
+    const field = document.createElement("label");
+    field.append(turnAngle, "°");
+    turnMenu.append(field);
+    continue;
+  }
+  const b = document.createElement("button");
+  b.textContent = label;
+  b.title = title;
+  b.setAttribute("aria-label", title);
+  b.onclick = () => turnTo(holdTurn().angle + angle);
+  turnMenu.append(b);
+}
+// 続けて回す間は、最初の線と中心を使う。囲む枠の中心は回すたびに動くので、元の角度に戻してもずれてしまう。
+let turning = null, spin = null;
+function holdTurn() {
+  if (turning?.group !== group) turning = { group, from: group.lines, path: group.path, angle: 0, shift: [0, 0], u: (group.l + group.r) / 2, v: (group.t + group.b) / 2 };
+  return turning;
+}
+const turnMode = () => !!group && !turnMenu.hidden;
+// -180度より大きく180度まで、0.1度きざみ。
+const tidyAngle = (n) => {
+  const d = Math.round((n % 360) * 10) / 10;
+  return d > 180 ? Math.round((d - 360) * 10) / 10 : d <= -180 ? Math.round((d + 360) * 10) / 10 : d || 0;
+};
+function turnBy(angle) {
+  const { from, u, v } = turning;
+  // 0度と90度では、点がちょうどの位置に来るようにする。
+  const cos = Math.round(Math.cos(angle * Math.PI / 180) * 1e12) / 1e12, sin = Math.round(Math.sin(angle * Math.PI / 180) * 1e12) / 1e12;
+  if (!angle) return { cos, sin, shift: [0, 0] };
+  let l = Infinity, t = Infinity, right = -Infinity, bottom = -Infinity;
+  for (const s of from) {
+    const pad = s.w / 2;
+    for (const [a, b] of s.pts) {
+      const c = u + (a - u) * cos - (b - v) * sin, d = v + (a - u) * sin + (b - v) * cos;
+      l = Math.min(l, c - pad); right = Math.max(right, c + pad);
+      t = Math.min(t, d - pad); bottom = Math.max(bottom, d + pad);
+    }
+  }
+  // 用紙の外へ出る分だけ、中へ戻す。用紙より大きい時は中央に置く。
+  const inside = (low, high, size) => high - low > size ? (size - low - high) / 2 : low < 0 ? -low : high > size ? size - high : 0;
+  return { cos, sin, shift: [inside(l, right, W), inside(t, bottom, H)] };
+}
+function turnTo(value) {
+  if (!canUseClipboard() || !turnMode() || group.images) return;
+  const g = group;
+  if (g.lines.some((s) => cutting(s) || !page.items.includes(s))) return;
+  const { from, path, u, v, angle: before } = holdTurn();
+  const angle = Number.isFinite(value) ? tidyAngle(value) : before;
+  if (angle === before) {
+    showEdit(null, "turn");
+    return repaintInk();
+  }
+  // 毎回、回す前の線から計算する。0度で元の点に戻り、誤差がたまらない。
+  const { cos, sin, shift } = turnBy(angle), [dx, dy] = shift;
+  const lines = from.map((s) => ({ ...s, pts: angle ? s.pts.map(([a, b, ...rest]) => [u + (a - u) * cos - (b - v) * sin + dx, v + (a - u) * sin + (b - v) * cos + dy, ...rest]) : s.pts }));
+  const edits = new Map(g.lines.map((s, i) => [s, lines[i]])), shape = new Path2D();
+  shape.addPath(path, new DOMMatrix().translate(dx, dy).translate(u, v).rotate(angle).translate(-u, -v));
+  checkpoint(null, true);
+  page.items = page.items.map((s) => edits.get(s) ?? s);
+  setGroup(lines, shape);
+  turning = { group, from, path, angle, shift, u, v };
+  showEdit(null, "turn");
+  repaintInk();
+  save();
+}
+// つまみは選択の下。編集の欄が下に出る時は右か左。画面に収まらなければ、端に寄せて必ず見せる。
+function turnKnob() {
+  const g = group, gap = 66 / scale, u = (g.l + g.r) / 2, v = (g.t + g.b) / 2;
+  const l = (24 - x) / scale, r = (desk.clientWidth - 24 - x) / scale, t = (24 - y) / scale, b = (desk.clientHeight - 24 - y) / scale;
+  const sides = [[g.r + gap, v], [g.l - gap, v]];
+  if (y + g.t * scale >= 80) sides.unshift([u, g.b + gap]);
+  const [p, q] = sides.find(([c, d]) => c >= l && c <= r && d >= t && d <= b) ?? sides[0];
+  return [Math.max(l, Math.min(r, p)), Math.max(t, Math.min(b, q))];
+}
+function onKnob(a, b) {
+  if (!turnMode()) return false;
+  const [p, q] = turnKnob();
+  return Math.hypot(a - p, b - q) * scale <= 24;
+}
+function startSpin(a, b) {
+  const { angle, shift, u, v } = holdTurn(), [p, q] = turnKnob();
+  const c = u + shift[0], d = v + shift[1];
+  spin = { c, d, base: angle, angle, shift, last: Math.atan2(b - d, a - c), sum: 0, reach: Math.hypot(p - c, q - d), dir: Math.atan2(q - d, p - c) };
+}
+function spinTo([a, b]) {
+  const now = Math.atan2(b - spin.d, a - spin.c);
+  // 一回りしても続きとして数える。
+  spin.sum += Math.atan2(Math.sin(now - spin.last), Math.cos(now - spin.last));
+  spin.last = now;
+  let angle = spin.base + spin.sum * 180 / Math.PI;
+  // 磁石が入っている時だけ、45度ごとの角度に1度以内で軽くそろえる。
+  const near = Math.round(angle / 45) * 45;
+  if (snapEnabled && Math.abs(angle - near) <= 1) angle = near;
+  spin.angle = tidyAngle(angle);
+  spin.shift = turnBy(spin.angle).shift;
+}
+function drawKnob() {
+  begin(preview);
+  preview.lineWidth = 2 / scale;
+  preview.strokeStyle = "#1560cf";
+  let [p, q] = turnKnob(), c = (group.l + group.r) / 2, d = (group.t + group.b) / 2;
+  if (spin) {
+    const way = spin.dir + (spin.angle - spin.base) * Math.PI / 180;
+    c = turning.u + spin.shift[0];
+    d = turning.v + spin.shift[1];
+    p = c + spin.reach * Math.cos(way);
+    q = d + spin.reach * Math.sin(way);
+  }
+  // 選択から軸を伸ばし、書いた線からつまみを離す。
+  preview.beginPath();
+  if (spin) preview.moveTo(c, d);
+  else preview.moveTo(Math.max(group.l, Math.min(group.r, p)), Math.max(group.t, Math.min(group.b, q)));
+  preview.lineTo(p, q);
+  preview.stroke();
+  preview.beginPath();
+  preview.arc(p, q, 13 / scale, 0, 2 * Math.PI);
+  preview.fillStyle = spin ? "#1560cf" : "white";
+  preview.fill();
+  preview.stroke();
+  // 回す矢印の印。
+  const k = 6 / scale;
+  preview.strokeStyle = spin ? "white" : "#1560cf";
+  preview.beginPath();
+  preview.arc(p, q, k, -0.2 * Math.PI, 1.4 * Math.PI);
+  preview.stroke();
+  preview.beginPath();
+  preview.moveTo(p + k * 1.35, q - k * 1.25);
+  preview.lineTo(p + k * 0.95, q - k * 0.45);
+  preview.lineTo(p + k * 0.1, q - k * 0.75);
+  preview.stroke();
+  if (spin) {
+    // 今の角度は、手で隠れにくい中心の上に出す。
+    const label = spin.angle + "°", h = 30 / scale;
+    preview.font = "700 " + 17 / scale + "px system-ui";
+    preview.textAlign = "center";
+    preview.textBaseline = "middle";
+    const w = preview.measureText(label).width + 20 / scale, top = Math.max((8 - y) / scale, d - 56 / scale);
+    preview.fillStyle = spin.angle % 45 ? "#23405f" : "#1560cf";
+    preview.beginPath();
+    preview.roundRect(c - w / 2, top, w, h, 8 / scale);
+    preview.fill();
+    preview.fillStyle = "white";
+    preview.fillText(label, c, top + h / 2);
+  }
+  preview.restore();
+}
+// スタンプは「スタンプ」という普通のノートに、1ページに1個ためる。全冊ZIPの控えに入り、
+// 並べ替え・削除・ゴミ箱もそのまま使える。目印は book.stamps だけで、名前を変えてもよい。
+const stampPanel = document.createElement("div");
+stampPanel.id = "stampPanel";
+stampPanel.hidden = true;
+stampPanel.setAttribute("role", "group");
+stampPanel.setAttribute("aria-label", "スタンプ");
+stampPanel.innerHTML = '<div class="line"><strong>スタンプ</strong><span class="grow" id="stampNote"></span><button id="closeStamps">閉じる</button></div><div id="stampList"></div>';
+$("editor").append(stampPanel);
+let stampView = null, stampSheets = [];
+function closeStamps() {
+  stampView?.close();
+  stampView = null;
+  stampSheets = [];
+  $("stampList").replaceChildren();
+  stampPanel.hidden = true;
+  stampButton.classList.remove("active");
+  stampButton.setAttribute("aria-expanded", "false");
+}
+$("closeStamps").onclick = closeStamps;
+// 囲む枠を求め、紙の中央か、小さな見本に収まる位置へ写す。元の線は変えない。
+function extent(items) {
+  let l = Infinity, t = Infinity, right = -Infinity, bottom = -Infinity;
+  for (const s of items) {
+    const f = s.id ? imageFrame(s) : null, pad = s.w / 2;
+    for (const [a, b] of f ? [[f.x, f.y], [f.x + f.w, f.y + f.h]] : s.pts) {
+      const p = f ? 0 : pad;
+      l = Math.min(l, a - p); right = Math.max(right, a + p);
+      t = Math.min(t, b - p); bottom = Math.max(bottom, b + p);
+    }
+  }
+  return { l, t, r: right, b: bottom };
+}
+const shiftInk = (items, dx, dy, k) => items.map((s) => s.id
+  ? { ...s, x: s.x * k + dx, y: s.y * k + dy, w: s.w * k, h: s.h * k }
+  : { ...s, w: s.w * k, ...(s.grid ? { grid: s.grid * k } : {}), pts: s.pts.map(([a, b, ...rest]) => [a * k + dx, b * k + dy, ...rest]) });
+function centered(items, width, height, most) {
+  const { l, t, r, b } = extent(items);
+  const k = Math.min(most, width / Math.max(1, r - l), height / Math.max(1, b - t));
+  return shiftInk(items, width / 2 - (l + r) / 2 * k, height / 2 - (t + b) / 2 * k, k);
+}
+async function openStamps() {
+  closeStamps();
+  const v = version;
+  let books;
+  try {
+    const { rows } = await summaries(request.result);
+    books = await Promise.all(rows.filter((row) => row.stamps).map((row) => db("books", row.id)));
+  } catch {
+    return alert("スタンプを読み取れません。");
+  }
+  if (v !== version || $("editor").hidden) return;
+  closeStamps();
+  stampSheets = books.flatMap((b) => b.pages).filter((p) => p.items.length);
+  stampPanel.hidden = false;
+  stampPanel.style.top = desk.offsetTop + 5 + "px";
+  stampButton.classList.add("active");
+  stampButton.setAttribute("aria-expanded", "true");
+  $("stampNote").textContent = stampSheets.length ? "押すと貼る。並べ替えと削除は、ノート一覧の「スタンプ」で。" : "投げ縄で選び、「スタンプに登録」を押すと、ここに並びます。";
+  stampView = previews($("stampList"), (b) => ({ items: centered(stampSheets[+b.value].items, 1980, 1400, 6) }));
+  stampSheets.forEach((sheet, i) => {
+    const b = document.createElement("button");
+    b.value = i;
+    b.innerHTML = "<span>…</span>";
+    b.setAttribute("aria-label", "スタンプ" + (i + 1));
+    b.onclick = () => placeStamp(sheet);
+    $("stampList").append(b);
+    stampView.observe(b);
+  });
+}
+async function placeStamp({ items }) {
+  if (!canUseClipboard()) return;
+  const v = version;
+  $("editor").inert = true;
+  try {
+    for (const id of new Set(items.filter((s) => s.id).map((s) => s.id)))
+      if (!(await readFile(id))?.size) throw Error();
+  } catch {
+    return alert("スタンプの画像を確認できないため、貼り付けませんでした。");
+  } finally {
+    $("editor").inert = false;
+  }
+  if (v !== version || !canUseClipboard()) return;
+  if (cutPage || awayCut) cancelCut();
+  // 登録した時の大きさのまま、見えている所の中央に貼る。用紙より大きい時だけ縮める。
+  const { l, t, r, b } = extent(items), k = Math.min(1, W / (r - l), H / (b - t)), w = (r - l) * k, h = (b - t) * k;
+  const middle = (size, offset, view) => Math.max(0, Math.min(size, (view / 2 - offset) / scale));
+  let u = Math.max(0, Math.min(W - w, middle(W, x, desk.clientWidth) - w / 2)), z = Math.max(0, Math.min(H - h, middle(H, y, desk.clientHeight) - h / 2));
+  // 続けて貼った時は、前のものと重ならないようにずらす。
+  const first = items[0], [fx, fy] = first.id ? [first.x, first.y] : first.pts[0];
+  const taken = () => page.items.some((s) => !s.id === !first.id && Math.hypot((s.id ? s.x : s.pts[0][0]) - (fx - l) * k - u, (s.id ? s.y : s.pts[0][1]) - (fy - t) * k - z) < 1);
+  while (taken()) {
+    const a = Math.min(W - w, u + 28 / scale), c = Math.min(H - h, z + 28 / scale);
+    if (a === u && c === z) break;
+    u = a;
+    z = c;
+  }
+  const path = new Path2D();
+  path.rect(l, t, r - l, b - t);
+  // 貼ってすぐ動かせるように、投げ縄に替える。
+  choose("lasso");
+  placeInk({ lines: items, path, images: items.some((s) => s.id), members: new Set() }, [u - l * k, z - t * k, k], true);
+}
+async function registerStamp() {
+  if (!canUseClipboard() || !group || book.stamps) return;
+  if (group.lines.some((s) => cutting(s) || !page.items.includes(s))) return;
+  const v = version, tall = H > W, lines = group.lines.map(({ locked, link, ...s }) => s);
+  const sheet = { ...blank(), ...(tall ? { portrait: true } : {}), items: centered(lines, tall ? 1400 : 1980, tall ? 1980 : 1400, 1) };
+  $("editor").inert = true;
+  try {
+    const { rows } = await summaries(request.result);
+    await keepStamp(request.result, rows.find((row) => row.stamps)?.id, sheet, uid());
+  } catch {
+    return alert("スタンプに登録できませんでした。ノートは変わっていません。");
+  } finally {
+    $("editor").inert = false;
+  }
+  if (v !== version) return;
+  await openStamps();
+  $("stampNote").textContent = "登録しました。押すと貼る。";
+  $("stampList").lastChild?.scrollIntoView({ inline: "end", block: "nearest" });
+}
+const stampInk = button("quickEdit", "stamp", "スタンプに登録", registerStamp);
+stampInk.id = "stampInk";
+// 囲んだ範囲を写し取り、別のページやノートに貼る。写した側と元の側の両方に印が付き、行き来できる（参照リンク）。
+// 写しは画像の配置に任意の項目 link、元のページに任意の項目 refs を足すだけ。旧版では普通の画像として見える。
+let region = null, carry = null, cameFrom = null, flashTimer = 0;
+const linkBar = document.createElement("div");
+linkBar.id = "linkBar";
+linkBar.hidden = true;
+linkBar.innerHTML = '<div id="carryBar" hidden><img alt="写した範囲"><span>貼るページを開いて</span><button class="primary" id="dropCarry">ここに貼る</button><button class="primary" id="dropAcross" hidden>反対側に貼る</button><button id="endCarry">やめる</button></div>' +
+  '<div id="returnBar" hidden><button id="goBack"><i data-lucide="chevron-left"></i>前のページに戻る</button><button id="endReturn" aria-label="戻るボタンを消す">×</button></div>';
+$("editor").append(linkBar);
+function showLinkBar() {
+  $("carryBar").hidden = !carry;
+  $("dropAcross").hidden = !rest;
+  $("returnBar").hidden = !cameFrom || !!carry;
+  linkBar.hidden = !carry && !cameFrom;
+}
+function dropCarry() {
+  if (carry) URL.revokeObjectURL(carry.url);
+  carry = null;
+  $("carryBar").querySelector("img").removeAttribute("src");
+  showLinkBar();
+}
+$("endCarry").onclick = dropCarry;
+$("endReturn").onclick = () => { cameFrom = null; showLinkBar(); };
+$("goBack").onclick = () => { if (cameFrom) follow(cameFrom, true); };
+// 画面と同じ重なりで、範囲だけを細かく描く。from は描く元（今のページか、並べた欄のページ）。
+async function captureBox([l, t, w, h], { sheet, source, bounds, zoom, image }) {
+  const k = Math.min(3, 2600 / Math.max(w, h)), canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(w * k));
+  canvas.height = Math.max(1, Math.round(h * k));
+  const c = canvas.getContext("2d");
+  c.fillStyle = paperColors[paperTone(sheet)];
+  c.fillRect(0, 0, canvas.width, canvas.height);
+  if (sheet.dots) {
+    c.save();
+    c.setTransform(k, 0, 0, k, -l * k, -t * k);
+    c.fillStyle = "#adb9c8";
+    c.beginPath();
+    for (let i = 23 + Math.max(0, Math.floor((l - 23) / dotStep)) * dotStep; i < l + w + 2; i += dotStep)
+      for (let j = 16 + Math.max(0, Math.floor((t - 16) / dotStep)) * dotStep; j < t + h + 2; j += dotStep) {
+        c.moveTo(i + 1.6, j);
+        c.arc(i, j, 1.6, 0, 2 * Math.PI);
+      }
+    c.fill();
+    c.restore();
+  }
+  if (sheet.num && bounds) {
+    const p = await source.getPage(sheet.num), [bx, by, bw, bh] = bounds, temp = document.createElement("canvas");
+    const u = Math.max(l, bx), v = Math.max(t, by), right = Math.min(l + w, bx + bw), bottom = Math.min(t + h, by + bh);
+    if (right > u && bottom > v) {
+      temp.width = Math.ceil((right - u) * k);
+      temp.height = Math.ceil((bottom - v) * k);
+      try {
+        await p.render({ canvasContext: temp.getContext("2d"), viewport: p.getViewport({ scale: zoom * k, offsetX: (bx - u) * k, offsetY: (by - v) * k }) }).promise;
+        c.drawImage(temp, (u - l) * k, (v - t) * k);
+      } finally {
+        temp.width = 0;
+      }
+    }
+  }
+  c.setTransform(k, 0, 0, k, -l * k, -t * k);
+  for (const s of sheet.items) {
+    if (!s.id || cutting(s)) continue;
+    const img = await image(s.id);
+    if (!img) throw Error();
+    drawPhoto(c, img, s);
+  }
+  for (const s of sheet.items) if (s.pts && !cutting(s)) render(c, s, strokePaths(s));
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+  canvas.width = 0;
+  if (!blob?.size) throw Error();
+  return blob;
+}
+async function takeRegion() {
+  const box = region ?? (group && [group.l, group.t, group.r - group.l, group.b - group.t]);
+  if (!canUseClipboard() || !box) return;
+  const v = version;
+  $("editor").inert = true;
+  let blob;
+  try {
+    const l = Math.max(0, box[0]), t = Math.max(0, box[1]);
+    const kept = [l, t, Math.min(W, box[0] + box[2]) - l, Math.min(H, box[1] + box[3]) - t];
+    const cache = bitmap;
+    blob = await captureBox(kept, { sheet: page, source: doc, bounds: pdfBounds, zoom: pdfScale, image: (id) => cache?.get(id) });
+    if (v !== version) return;
+    if (!page.pageId) {
+      page.pageId = uid();
+      save();
+    }
+    dropCarry();
+    carry = { blob, box: kept, url: URL.createObjectURL(blob), book: book.id, page: page.pageId };
+  } catch {
+    return alert("この範囲を写し取れませんでした。");
+  } finally {
+    $("editor").inert = false;
+  }
+  $("carryBar").querySelector("img").src = carry.url;
+  region = null;
+  setGroup();
+  clear(preview);
+  showLinkBar();
+}
+$("dropAcross").onclick = async () => {
+  if (!carry || !canUseClipboard() || !swapPane()) return;
+  visiting = false;
+  for (let i = 0; i < 200 && !ready; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+  showPane();
+  await $("dropCarry").onclick();
+};
+$("dropCarry").onclick = async () => {
+  if (!carry || !canUseClipboard()) return;
+  const taken = carry, v = version, id = uid(), key = uid(), [, , bw, bh] = taken.box;
+  const k = Math.min(1, W * 0.92 / bw, H * 0.92 / bh), w = bw * k, h = bh * k;
+  const middle = (size, offset, view, span) => Math.max(0, Math.min(size - span, (view / 2 - offset) / scale - span / 2));
+  $("editor").inert = inserting = true;
+  try {
+    if (!(await writer.flush()) || writer.dirty || v !== version) throw Error();
+    if (!page.pageId) page.pageId = uid();
+    const item = { id, x: middle(W, x, desk.clientWidth, w), y: middle(H, y, desk.clientHeight, h), w, h,
+      link: { book: taken.book, page: taken.page, box: taken.box, key } };
+    const ref = { book: book.id, page: page.pageId, box: taken.box, key };
+    const near = taken.book === book.id ? book.pages.findIndex((p) => p.pageId === taken.page) : -1;
+    const pages = book.pages.slice();
+    pages[index] = { ...page, items: [...page.items, item] };
+    if (near >= 0) pages[near] = { ...pages[near], refs: [...(pages[near].refs || []), ref] };
+    savedState("saving");
+    const { meta, conflict } = await commitBook(request.result, { ...book, pages }, { id, blob: taken.blob });
+    Object.assign(book, meta);
+    checkpoint();
+    page.items = pages[index].items;
+    if (near >= 0) book.pages[near].refs = pages[near].refs;
+    else if (rest?.book.id === taken.book) {
+      // 反対側で開いているノートは、開いている方に印を足して、いつもの保存に任せる。
+      const sheet = rest.book.pages.find((p) => p.pageId === taken.page);
+      if (sheet) {
+        sheet.refs = [...(sheet.refs || []), ref];
+        rest.writer.edit();
+      }
+    } else await addRef(request.result, taken.book, taken.page, ref).catch(() => {});
+    if (!bitmap) bitmap = new Map();
+    bitmap.set(id, await loadImage(taken.blob));
+    dropCarry();
+    choose("lasso");
+    setGroup([item]);
+    showEdit();
+    outline();
+    savedState(conflict ? "conflict" : "saved");
+  } catch {
+    alert("貼り付けを保存できませんでした。写した範囲は残っています。");
+    if (!writer.dirty) savedState("saved");
+  } finally {
+    $("editor").inert = inserting = false;
+  }
+};
+// 印の場所。写しは画像の左、元のページは写した範囲の左。場所が無ければ用紙の中へ寄せ、重なる時は下へずらす。
+const linkKey = "sora.links.v1", showLinks = document.createElement("input");
+showLinks.type = "checkbox";
+showLinks.id = "showLinks";
+showLinks.checked = true;
+showLinks.setAttribute("role", "switch");
+try { showLinks.checked = localStorage.getItem(linkKey) !== "hide"; } catch {}
+const linkField = document.createElement("fieldset"), linkLabel = document.createElement("label");
+linkField.innerHTML = "<legend>表示</legend>";
+linkLabel.append("リンクの印", showLinks);
+linkField.append(linkLabel);
+$("lassoDone").before(linkField);
+showLinks.onchange = () => {
+  try { localStorage.setItem(linkKey, showLinks.checked ? "show" : "hide"); } catch {}
+  if (ready) {
+    clearColumn();
+    placeColumn();
+    repaintInk();
+  }
+};
+function linkMarks(sheet=page, scaleAt=scale, height=H) {
+  const marks = [], r = 13 / scaleAt;
+  if (!showLinks.checked) return marks;
+  const put = (l, t, link) => {
+    const a = Math.max(r + 2 / scaleAt, l - r - 4 / scaleAt);
+    let b = Math.min(height - r - 2 / scaleAt, Math.max(r + 2 / scaleAt, t + r));
+    while (marks.some((m) => Math.hypot(m.a - a, m.b - b) < 2 * r)) b += 2 * r + 3 / scaleAt;
+    marks.push({ a, b, link });
+  };
+  for (const s of sheet.items) {
+    if (!s.id || !s.link || cutting(s) || delta && group?.members.has(s)) continue;
+    const f = imageFrame(s);
+    put(f.x, f.y, s.link);
+  }
+  if (Array.isArray(sheet.refs)) for (const ref of sheet.refs) if (goodBox(ref?.box)) put(ref.box[0], ref.box[1], { ...ref, back: true });
+  return marks;
+}
+const markAt = ([a, b]) => linkMarks().find((m) => Math.hypot(m.a - a, m.b - b) * scale <= 22);
+function paintMarks(c,sheet=page,k=scale) {
+  for (const { a, b, link } of linkMarks(sheet,k,paperSizes.get(sheet)?.height || H)) {
+    c.globalAlpha = 1;
+    c.setLineDash([]);
+    c.beginPath();
+    c.arc(a, b, 11 / k, 0, 2 * Math.PI);
+    c.fillStyle = link.back ? "#e8f0ff" : "#1560cf";
+    c.fill();
+    c.lineWidth = 1.5 / k;
+    c.strokeStyle = "#1560cf";
+    c.stroke();
+    // 鎖の印。2つの輪を斜めに並べる。
+    c.save();
+    c.translate(a, b);
+    c.rotate(-Math.PI / 4);
+    c.strokeStyle = link.back ? "#1560cf" : "white";
+    c.lineCap = "round";
+    for (const side of [-1, 1]) {
+      c.beginPath();
+      c.roundRect((side < 0 ? -7.2 : -0.8) / k, -2.7 / k, 8 / k, 5.4 / k, 2.7 / k);
+      c.stroke();
+    }
+    c.restore();
+  }
+}
+const goodBox = (box) => Array.isArray(box) && box.length === 4 && box.every(Number.isFinite);
+// 着いた先で、写した範囲を少しの間だけ囲む。書き始めたら消える。
+function flash(box) {
+  clearTimeout(flashTimer);
+  if (!goodBox(box) || active !== null) return;
+  begin(preview);
+  preview.fillStyle = "rgba(255, 207, 35, .22)";
+  preview.strokeStyle = "#e0a800";
+  preview.lineWidth = 3 / scale;
+  preview.beginPath();
+  preview.rect(...box);
+  preview.fill();
+  preview.stroke();
+  preview.restore();
+  const v = version;
+  flashTimer = setTimeout(() => {
+    if (v === version && active === null && !group && !loop) clear(preview);
+  }, 2500);
+}
+function dropRef(link) {
+  if (!confirm("貼った写しが見つかりません。ここに残っている印を消しますか？")) return;
+  page.refs = page.refs.filter((ref) => ref?.key !== link.key);
+  if (!page.refs.length) delete page.refs;
+  save();
+  repaintInk();
+}
+async function follow(link, returning = false) {
+  if (!canUseClipboard() || !page) return;
+  const origin = { book: book.id, page: page.pageId, box: null };
+  let at = link.book === book.id || !link.book ? book.pages.findIndex((p) => p.pageId === link.page) : -1, target = null;
+  if (at < 0) {
+    $("editor").inert = true;
+    try {
+      // ZIPから戻したノートは番号が変わるので、無ければ同じページを持つノートを探す。
+      target = await db("books", link.book);
+      if (!target?.pages.some((p) => p.pageId === link.page)) {
+        target = null;
+        at = book.pages.findIndex((p) => p.pageId === link.page);
+        if (at < 0)
+          for (const row of (await summaries(request.result)).rows) {
+            const b = await db("books", row.id);
+            if (b?.pages.some((p) => p.pageId === link.page)) { target = b; break; }
+          }
+      }
+    } catch {
+      return alert("リンク先を読み取れませんでした。");
+    } finally {
+      $("editor").inert = false;
+    }
+    if (at < 0 && !target) {
+      if (link.back) return void dropRef(link);
+      return alert("リンク先のページが見つかりません。ゴミ箱に入れたか、ノートを消した可能性があります。");
+    }
+  }
+  let box = link.box;
+  // 元のページから写しへ行く時は、写しが今ある場所を囲む。
+  const placed = (p) => p.items.find((s) => s.id && s.link?.key === link.key);
+  const pages = target ? target.pages : book.pages;
+  let spot = target ? pages.findIndex((p) => p.pageId === link.page) : at;
+  if (link.back) {
+    // 写しを別のページへ移した時は、移した先へ行く。どこにも無ければ、残った印を消せるようにする。
+    if (!placed(pages[spot])) spot = pages.findIndex(placed);
+    if (spot < 0) return void dropRef(link);
+    const f = imageFrame(placed(pages[spot]));
+    box = [f.x, f.y, f.w, f.h];
+    if (!target) at = spot;
+  }
+  const goal = pages[spot];
+  if (rest && !returning) {
+    // 2画面の時は、押した側のページを動かさず、反対側に行き先を出す。
+    const id = (target || book).id;
+    if (rest.book.id === id) {
+      if (!swapPane()) return;
+      visiting = false;
+      const n = book.pages.findIndex((p) => p.pageId === goal.pageId);
+      if (n !== index || !ready) await show(n);
+      showPane();
+    } else if (!swapPane() || !(await fillPane(id, goal.pageId))) return showPane();
+    if (page.pageId === goal.pageId) flash(box);
+    return;
+  }
+  if (target && rest) {
+    if (!(await fillPane(target.id, goal.pageId))) return;
+  } else if (target) {
+    const from = book.id;
+    await $("back").onclick();
+    if (!$("editor").hidden) return;
+    await openBook({ id: target.id }, false, undefined, goal.pageId);
+    if ($("editor").hidden || book.id === from) return;
+  } else if (at !== index) await show(at);
+  cameFrom = returning ? null : origin;
+  showLinkBar();
+  if (page.pageId === goal.pageId) flash(box);
+}
+// PDFにもともとあるページへのリンクを、指で押して開く。外のサイトへのリンクは開かない。
+async function followPDF([a, b]) {
+  if (!page.num || !pdfBounds || !doc) return;
+  const v = version, sheet = page.num;
+  try {
+    const p = await doc.getPage(sheet), [u, w] = p.getViewport({ scale: pdfScale }).convertToPdfPoint(a - pdfBounds[0], b - pdfBounds[1]);
+    const hit = (await p.getAnnotations()).find((n) => n.subtype === "Link" && n.dest &&
+      u >= Math.min(n.rect[0], n.rect[2]) && u <= Math.max(n.rect[0], n.rect[2]) && w >= Math.min(n.rect[1], n.rect[3]) && w <= Math.max(n.rect[1], n.rect[3]));
+    if (!hit) return;
+    const dest = typeof hit.dest === "string" ? await doc.getDestination(hit.dest) : hit.dest;
+    const num = (typeof dest?.[0] === "number" ? dest[0] : await doc.getPageIndex(dest[0])) + 1;
+    const at = book.pages.findIndex((q) => q.num === num);
+    if (v !== version || at < 0 || at === index || !canUseClipboard()) return;
+    const origin = { book: book.id, page: page.pageId, box: null };
+    await show(at);
+    cameFrom = origin;
+    showLinkBar();
+  } catch {}
+}
+function showRegion() {
+  const [l, t, w] = region;
+  begin(preview);
+  preview.strokeStyle = "#1560cf";
+  preview.lineWidth = 2 / scale;
+  preview.setLineDash([6 / scale, 4 / scale]);
+  preview.strokeRect(...region);
+  preview.restore();
+  showEdit([l + w / 2, t]);
+  $("pasteHere").hidden = !clip;
+  linkInk.hidden = false;
+}
+// 2画面。左右とも通常の編集画面で、どちらも正本。用紙の面は2組あるが、筆記の受け取りは1つだけ。
+// 触れた側の状態を丸ごと持ち替えてから、いつもの処理に渡す。書いている間は持ち替えない。
+// rest は今使っていない側の状態。front と rest.view は、どちらの場所（slot）にあるかと上の帯を持つ。
+let rest = null, front = { slot: 0 }, focused = front, visiting = false, visitTimer = 0, chooser = null, borrowTimer = 0;
+const splitKey = "sora.split.v1", editor = $("editor");
+const saveStates = new WeakMap();
+const sideButton = document.createElement("button");
+sideButton.id = "sideOpen";
+sideButton.title = "2画面";
+sideButton.setAttribute("aria-label", sideButton.title);
+sideButton.setAttribute("aria-pressed", "false");
+sideButton.innerHTML = '<i data-lucide="columns-2"></i>';
+$("fit").before(sideButton);
+const divider = document.createElement("div");
+divider.id = "divider";
+divider.hidden = true;
+divider.tabIndex = 0;
+divider.setAttribute("role", "separator");
+divider.setAttribute("aria-label", "2画面の広さ");
+divider.innerHTML = "<i></i>";
+editor.append(divider);
+function readSplit() {
+  try { return JSON.parse(localStorage.getItem(splitKey)) || {}; } catch { return {}; }
+}
+function writeSplit(change) {
+  try { localStorage.setItem(splitKey, JSON.stringify({ ...readSplit(), ...change })); } catch {}
+}
+function setSplit(value) {
+  const v = Math.max(30, Math.min(70, Math.round(value) || 50));
+  editor.style.setProperty("--a", v + "fr");
+  editor.style.setProperty("--b", 100 - v + "fr");
+  divider.setAttribute("aria-valuemin", 30);
+  divider.setAttribute("aria-valuemax", 70);
+  divider.setAttribute("aria-valuenow", v);
+  return v;
+}
+let gripEdge;
+// 動かしている間は仕切りだけを動かし、離した時に1回だけ用紙を合わせ直す。
+{
+  let held = null;
+  const wide = () => matchMedia("(orientation: landscape)").matches;
+  // 左右（上下）の面の広さと、仕切りの中心が動ける範囲。上下の時は、間に下の面の帯が入る。
+  const range = () => {
+    const a = boxOf(document.querySelector('.desk[data-slot="0"], .shelf[data-slot="0"]'));
+    const b = boxOf(document.querySelector('.desk[data-slot="1"], .shelf[data-slot="1"]'));
+    return wide() ? [a.right - a.left, b.right - b.left] : [a.bottom - a.top, b.bottom - b.top];
+  };
+  // 中央の近く（片側12px）では、中央に吸い付く。
+  const pull = (e) => {
+    const move = (wide() ? e.clientX - held.x : e.clientY - held.y) / unit, [a, b] = held.size, middle = (b - a) / 2;
+    const at = Math.max((a + b) * 0.3 - a, Math.min((a + b) * 0.7 - a, move)), snap = Math.abs(at - middle) <= 12;
+    return { move: snap ? middle : at, snap, share: snap ? 50 : (a + at) / (a + b) * 100 };
+  };
+  const hold = (e) => {
+    if (active !== null) return;
+    held = { id: e.pointerId, x: e.clientX, y: e.clientY, size: range() };
+    try { divider.setPointerCapture(e.pointerId); } catch {}
+  };
+  const release = () => {
+    held = null;
+    divider.style.transform = "";
+    divider.classList.remove("middle");
+  };
+  divider.onpointerdown = (e) => {
+    e.preventDefault();
+    hold(e);
+  };
+  // 見た目は細いので、両側8pxまでは指でもつまめる。ペンは仕切りのすぐ脇から書けるように、用紙へ通す。
+  // 受け取りの登録は増やさず、2画面の間だけ働く usePane から呼ぶ。つまんだ時は true。
+  gripEdge = (e) => {
+    if (e.pointerType === "pen" || divider.hidden || active !== null || held || fingers.size || e.target.closest("button, #divider, dialog")) return false;
+    const r = divider.getBoundingClientRect(), x = wide() ? 8 * unit : 0, y = wide() ? 0 : 8 * unit;
+    if (e.clientX < r.left - x || e.clientX > r.right + x || e.clientY < r.top - y || e.clientY > r.bottom + y) return false;
+    e.stopPropagation();
+    hold(e);
+    return true;
+  };
+  divider.onpointermove = (e) => {
+    if (held?.id !== e.pointerId) return;
+    // 書き始めたら、触れていた手で仕切りを動かさない。
+    if (active !== null) return release();
+    const { move, snap } = pull(e);
+    divider.style.transform = "translate" + (wide() ? "X(" : "Y(") + move + "px)";
+    divider.classList.toggle("middle", snap);
+  };
+  divider.onpointerup = divider.onpointercancel = (e) => {
+    if (held?.id !== e.pointerId) return;
+    const moved = Math.hypot(e.clientX - held.x, e.clientY - held.y) > 4 * unit;
+    const { share } = pull(e), writing = active !== null;
+    release();
+    if (moved && !writing && e.type === "pointerup") writeSplit({ share: setSplit(share) });
+  };
+  divider.onkeydown = (e) => {
+    const d = { ArrowLeft: -5, ArrowUp: -5, ArrowRight: 5, ArrowDown: 5 }[e.key];
+    if (!d) return;
+    e.preventDefault();
+    writeSplit({ share: setSplit(+divider.getAttribute("aria-valuenow") + d) });
+  };
+}
+// 帯は左右で同じ高さ。題名を押すと、その側のノートを選び直せる。
+function makeBar(view) {
+  const bar = document.createElement("div");
+  bar.className = "paneBar";
+  bar.innerHTML = '<button class="paneName" title="この側のノートを選ぶ"><b></b><i data-lucide="chevron-down"></i></button><span class="panePage"></span><button class="paneSwap" title="左右を入れ替える" aria-label="左右を入れ替える"><i data-lucide="arrow-left-right"></i></button><button class="paneClose" title="この側を閉じる" aria-label="この側を閉じる"><i data-lucide="x"></i></button>';
+  bar.querySelector(".paneName").onclick = () => (chooser?.view === view ? closeChooser() : openChooser(view));
+  bar.querySelector(".paneSwap").onclick = flipPanes;
+  bar.querySelector(".paneClose").onclick = () => closePane(view);
+  view.bar = bar;
+  editor.append(bar);
+  lucide.createIcons();
+}
+const views = () => (rest ? [front, rest.view] : chooser?.fresh ? [front, chooser.view] : [front]);
+function showBars() {
+  const all = views(), split = all.length === 2;
+  editor.classList.toggle("split", split);
+  sideButton.setAttribute("aria-pressed", String(split));
+  divider.hidden = !split;
+  desk.dataset.slot = split ? front.slot : 0;
+  if (rest) rest.desk.dataset.slot = rest.view.slot;
+  if (chooser) chooser.el.dataset.slot = split ? chooser.view.slot : 0;
+  if (!split) {
+    front.bar?.remove();
+    front.bar = null;
+    front.slot = 0;
+    return;
+  }
+  for (const view of all) {
+    if (!view.bar) makeBar(view);
+    const b = view === front ? book : view === rest?.view ? rest.book : null, n = view === front ? index : rest?.index;
+    view.bar.dataset.slot = view.slot;
+    view.bar.classList.toggle("on", view === focused);
+    view.bar.querySelector("b").textContent = b ? b.title : "並べるノートを選ぶ";
+    view.bar.querySelector(".panePage").textContent = b ? n + 1 + " / " + b.pages.length : "";
+    view.bar.querySelector(".paneSwap").hidden = !rest;
+  }
+}
+// 上と下の並びを、使っている側に合わせる。
+function showPane() {
+  if (!book || !page || visiting) return;
+  focused = front;
+  planAhead(600);
+  $("name").textContent = book.title;
+  updatePageMenu(index);
+  showMark();
+  $("paperSettings").hidden = !!page.num && !page.margin;
+  $("fit").textContent = Math.round(zoom * 100) + "%";
+  $("cancelCut").hidden = !cutPage;
+  showLinkBar();
+  showBars();
+  showSaved();
+}
+function packPane() {
+  return { view: front, desk, paper, ink, base, ctx, bg, live, preview, book, page, index, doc, writer, pdfBounds, W, H, scale, x, y, zoom,
+    history, redo, bitmap, ready, visited, sharp, pdfScale, neighbors, paperSizes, visibleImages, fittedWidth, fittedHeight, pixelX, pixelY,
+    cameFrom, paths, way: swipeWay.value, stale: false, drawn: drawnState(page) };
+}
+function unpackPane(s) {
+  ({ view: front, desk, paper, ink, base, ctx, bg, live, preview, book, page, index, doc, writer, pdfBounds, W, H, scale, x, y, zoom,
+    history, redo, bitmap, ready, visited, sharp, pdfScale, neighbors, paperSizes, visibleImages, fittedWidth, fittedHeight, pixelX, pixelY,
+    cameFrom, paths } = s);
+  swipeWay.value = s.way;
+}
+// 番号（id）は、いつも使っている側に付ける。
+function nameParts(s, on) {
+  for (const [key, id] of [["desk", "desk"], ["paper", "paper"], ["ink", "ink"], ["base", "base"], ["live", "live"]])
+    if (on) s[key].id = id;
+    else s[key].removeAttribute("id");
+}
+// 使っていない側が、描いた時から変わっていないかを見る。同じページを両側で開いた時や、片側の操作がもう片側に及んだ時に描き直す。
+const drawnState = (p) => p && { items: p.items, count: p.items.length, refs: p.refs, dots: p.dots, tone: paperTone(p) };
+function restStale() {
+  if (!rest) return false;
+  const now = drawnState(rest.page), old = rest.drawn;
+  return rest.stale || !rest.ready || Object.keys(now).some((key) => now[key] !== old[key]);
+}
+function canSwap() {
+  return !!rest && !!rest.book && active === null && !inserting && !loading && !cropping && !editor.hidden && !editor.inert &&
+    !document.querySelector("dialog[open]");
+}
+function swapPane() {
+  if (!canSwap()) return false;
+  forgetEntry();
+  hideEdit();
+  tap = null;
+  dropSwipe();
+  stopColumn();
+  fingers.clear();
+  region = null;
+  if (group || loop) {
+    setGroup();
+    clear(preview);
+  }
+  // 途中の読み込みは止め、手が空いた時にこの側へ戻って続ける。書く側を待たせない。
+  let stale = !ready || !!sharpTimer || !!sharpTask || !!raf || [...(bitmap?.values() || [])].some((v) => v instanceof Promise);
+  for (const t of [...neighbors.values()]) if (!t.canvas) {
+    freeNeighbor(t);
+    stale = true;
+  }
+  stopSharp();
+  stopAhead();
+  pageRender?.cancel();
+  pageRender = null;
+  if (bitmap) for (const [id, v] of bitmap) if (v instanceof Promise) bitmap.delete(id);
+  leaving = null;
+  pendingZoom = null;
+  version++;
+  frame++;
+  const next = rest, mine = packPane();
+  mine.stale = stale;
+  nameParts(mine, false);
+  rest = mine;
+  unpackPane(next);
+  nameParts(next, true);
+  // 同じページを両側で開いている時は、取り消しの履歴も1つにする。
+  if (page === mine.page) {
+    history = mine.history;
+    redo = mine.redo;
+  }
+  next.again = next.stale || !next.ready || Object.entries(drawnState(page)).some(([key, v]) => next.drawn[key] !== v);
+  if (next.again) revive(next.ready);
+  return true;
+}
+// 中断していた表示を続ける。書き始めを遅らせないよう、描き直しは次の順番に回す。
+function revive(shown) {
+  if (!shown) return void show(index);
+  const v = version;
+  setTimeout(() => {
+    if (v !== version || !ready) return;
+    if (fittedWidth !== desk.clientWidth || fittedHeight !== desk.clientHeight) {
+      if (active === null) fit();
+      return;
+    }
+    fillPaperAgain();
+    placeColumn();
+    draw();
+    planSharp(0);
+  });
+}
+// 台紙の色が反対側で変わった時だけ、余白を塗り直す。PDFの絵は残る。
+function fillPaperAgain() {
+  if (base.width) fillPaper();
+}
+// 触れた側に切り替える。ペンは最初の一画から、その側に書ける。
+function usePane(e) {
+  if (e.type === "pointerdown" && gripEdge(e)) return;
+  if (!rest || !rest.desk.contains(e.target)) {
+    if (desk.contains(e.target) && visiting) {
+      visiting = false;
+      setTimeout(showPane);
+    } else if (rest && desk.contains(e.target) && focused !== front) setTimeout(showPane);
+    return;
+  }
+  const pen = e.type === "touchstart" ? [...e.changedTouches].some((t) => t.touchType === "stylus") : e.pointerType !== "touch";
+  // 書いている間と書いた直後に反対側へ触れた手は、手のひらとして扱う。
+  if (!pen && (active !== null || performance.now() - lifted < 350)) return;
+  if (pen && active !== null) finish();
+  clearTimeout(borrowTimer);
+  visiting = false;
+  if (!swapPane()) return;
+  // 書き始めと同じ瞬間に、ページの一覧などを作り直さない。
+  borrowTimer = setTimeout(showPane, pen ? 0 : 120);
+}
+function hoverPane(e) {
+  if (e.pointerType === "pen" && e.buttons === 1 && e.pointerId !== seenPen && active === null) usePane(e);
+}
+// 裏で反対側を描き直している間に道具やボタンを押したら、先に使っている側へ戻す。
+function backToFocus() {
+  if (!rest || !visiting) return;
+  if (focused !== front) swapPane();
+  visiting = false;
+  showPane();
+}
+function pressOutside(e) {
+  if (visiting && !desk.contains(e.target) && !rest?.desk.contains(e.target)) backToFocus();
+}
+// 2画面の間だけ受け取る。1画面の時の筆記の受け取りは変えない。返事を待たせない登録（passive）にして、抜けの原因を増やさない。
+function watchPanes(on) {
+  const way = { capture: true, passive: true };
+  for (const [type, handler] of [["pointerdown", usePane], ["touchstart", usePane], ["pointerover", hoverPane],
+    ["pointerdown", pressOutside], ["click", pressOutside], ["keydown", pressOutside]])
+    on ? window.addEventListener(type, handler, way) : window.removeEventListener(type, handler, way);
+}
+function planVisit(wait = 250) {
+  clearTimeout(visitTimer);
+  if (rest && !visiting && restStale()) visitTimer = setTimeout(visitRest, wait);
+}
+async function visitRest() {
+  if (!rest || visiting || !restStale()) return;
+  if (!canSwap() || !ready || fingers.size || glide || strip || group || region || performance.now() - lifted < 600 || document.hidden) return planVisit();
+  visiting = true;
+  const home = front;
+  swapPane();
+  const began = performance.now(), v = () => visiting && front !== home;
+  // 用紙・画像・隣のページがそろうまで待つ。触れたらすぐにやめる。
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  while (v() && performance.now() - began < 6000 && (!ready || sharpTimer || sharpTask || [...(bitmap?.values() || [])].some((p) => p instanceof Promise) ||
+      [...neighbors.values()].some((t) => !t.canvas && !t.el.textContent)))
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  if (!v()) return;
+  swapPane();
+  // 読めないページで何度もやり直さない。
+  if (rest) {
+    rest.stale = false;
+    if (!rest.ready) rest.drawn = drawnState(rest.page);
+  }
+  visiting = false;
+  showBars();
+}
+// 新しい面。用紙の寸法は、ノートを開いた時に決まる。
+function newParts() {
+  const el = document.createElement("div");
+  el.className = "desk";
+  el.innerHTML = '<div class="paper"><canvas></canvas></div><canvas></canvas><canvas></canvas>';
+  const [b, i, l] = el.querySelectorAll("canvas");
+  for (const canvas of [i, l]) canvas.style.cssText = "left:0;top:0;pointer-events:none";
+  desk.after(el);
+  wireDesk(el);
+  return { desk: el, paper: el.firstChild, base: b, ink: i, live: l, ctx: i.getContext("2d"), bg: b.getContext("2d"), preview: l.getContext("2d") };
+}
+// 面を片付ける。同じノートを反対側でも開いている時は、ノート・PDF・保存の係を残す。
+function releasePane(s, kept) {
+  for (const t of s.neighbors.values()) {
+    t.stopped = true;
+    t.pdf?.cancel();
+    t.el.remove();
+    for (const c of [t.canvas, t.held, t.under]) if (c) c.width = 0;
+  }
+  s.neighbors.clear();
+  if (s.sharp) {
+    s.sharp.canvas.remove();
+    s.sharp.canvas.width = 0;
+  }
+  if (s.book && s.book !== kept?.book) {
+    s.writer?.close();
+    closeDoc(s.doc);
+  }
+}
+function dropRest() {
+  if (!rest) return;
+  clearTimeout(visitTimer);
+  clearTimeout(borrowTimer);
+  visiting = false;
+  releasePane(rest, { book });
+  for (const c of [rest.ink, rest.base, rest.live]) c.width = 0;
+  rest.desk.remove();
+  rest.view.bar?.remove();
+  rest = null;
+  watchPanes(false);
+}
+async function settled(w) {
+  return !w || ((await w.flush()) && !w.dirty);
+}
+// 使っている面に、ノートを開く。反対側と同じノートなら、同じ1冊を見る。
+async function fillPane(id, pageId) {
+  const v = version, old = book;
+  let b, d = null, own;
+  editor.inert = true;
+  try {
+    if (old && !(await settled(writer))) throw Error();
+    const same = old?.id === id ? { book, doc, writer, visited } : rest?.book?.id === id ? rest : null;
+    if (same) ({ book: b, doc: d, writer: own } = same);
+    else {
+      b = await db("books", id);
+      if (!b) throw Error();
+      if (b.pdf) d = await pdf(await db("files", b.pdf), true);
+    }
+    if (v !== version) {
+      if (!same) d?.destroy();
+      return false;
+    }
+    if (cutPage && !b.pages.includes(cutPage) && !rest?.book?.pages.includes(cutPage)) cancelCut();
+    setGroup();
+    clear(preview);
+    clearColumn();
+    dropSharp();
+    releaseImages();
+    if (old && b !== old) {
+      leavePage();
+      if (old !== rest?.book) {
+        writer.close();
+        closeDoc(doc);
+      }
+    }
+    if (b !== old) {
+      page = null;
+      history = [];
+      redo = [];
+      paperSizes = new WeakMap();
+      visited = same ? same.visited : new Map();
+    }
+    book = b;
+    doc = d;
+    writer = own || makeWriter(b);
+    ready = false;
+    cameFrom = null;
+    showSwipeWay();
+  } catch {
+    alert("このノートを開けません。元のノートはそのままです。");
+    return false;
+  } finally {
+    editor.inert = false;
+  }
+  const at = pageId ? book.pages.findIndex((p) => p.pageId === pageId) : -1;
+  await show(at >= 0 ? at : lastPlace());
+  showPane();
+  return true;
+}
+// もう半分を作って、そこにノートを開く。今のノートはそのまま残る。
+async function openBeside(id, pageId) {
+  if (rest) {
+    if (front.slot === 0 && !swapPane()) return false;
+    visiting = false;
+    return fillPane(id, pageId);
+  }
+  if (!canUseClipboard()) return false;
+  setGroup();
+  dropSwipe();
+  stopColumn();
+  stopSharp();
+  version++;
+  frame++;
+  const mine = packPane();
+  mine.stale = true;
+  nameParts(mine, false);
+  rest = mine;
+  front.slot = 0;
+  const parts = newParts();
+  unpackPane({ ...parts, view: { slot: 1 }, book: null, page: null, index: 0, doc: null, writer: null, pdfBounds: null, zoom: 1, history: [], redo: [],
+    bitmap: null, ready: false, visited: new Map(), sharp: null, pdfScale: 1, neighbors: new Map(), paperSizes: new WeakMap(), visibleImages: new Set(),
+    pixelX: 1, pixelY: 1, cameFrom: null, paths: new WeakMap(), way: "" });
+  nameParts(parts, true);
+  watchPanes(true);
+  paper.hidden = true;
+  deskSize.observe(desk);
+  showBars();
+  if (await fillPane(id, pageId)) {
+    keepPair();
+    planVisit(0);
+    return true;
+  }
+  // 開けなかった時は、元の1画面に戻す。
+  const lost = packPane();
+  nameParts(lost, false);
+  unpackPane(mine);
+  nameParts(mine, true);
+  rest = lost;
+  dropRest();
+  version++;
+  showBars();
+  showPane();
+  revive(ready);
+  return false;
+}
+function keepPair() {
+  if (!rest || !book) return;
+  const pair = [];
+  for (const s of [{ view: front, book, page }, rest]) pair[s.view.slot] = [s.book.id, s.page?.pageId];
+  writeSplit({ pair });
+}
+function flipPanes() {
+  if (!rest || active !== null) return;
+  [front.slot, rest.view.slot] = [rest.view.slot, front.slot];
+  // 画面の読み上げとキーの順番も、見た目の順にそろえる。
+  showBars();
+  keepPair();
+}
+async function closePane(view) {
+  if (chooser) {
+    const own = chooser.view;
+    closeChooser();
+    if (own === view && !rest) return;
+  }
+  if (!rest || !letGo() || editor.inert) return;
+  visiting = false;
+  keepPair();
+  if (view === front && !swapPane()) return;
+  editor.inert = true;
+  const ok = rest.book === book || (await settled(rest.writer));
+  editor.inert = false;
+  if (!ok) return alert("保存できないため閉じませんでした。「未保存・再試行」で保存してからお試しください。");
+  if (cutPage && !book.pages.includes(cutPage)) cancelCut();
+  dropRest();
+  showPane();
+}
+// ノートの一覧を、選ぶ側に出す。押すとその側に開く。
+async function openChooser(view) {
+  if (!book || active !== null || editor.inert) return;
+  closeChooser();
+  backToFocus();
+  const el = document.createElement("div"), fresh = !view;
+  el.className = "shelf";
+  el.setAttribute("role", "group");
+  el.setAttribute("aria-label", "並べるノートを選ぶ");
+  chooser = { el, fresh, view: view || { slot: 1 } };
+  const own = chooser;
+  editor.append(el);
+  if (fresh) front.slot = 0;
+  setSplit(readSplit().share);
+  showBars();
+  let rows = [];
+  try {
+    ({ rows } = await summaries(request.result));
+  } catch {}
+  if (chooser !== own) return;
+  if (!rows.length) {
+    el.textContent = "ノートの一覧を読み取れません。";
+    return;
+  }
+  const find = document.createElement("input"), list = document.createElement("div"), cards = new Map();
+  find.type = "search";
+  find.placeholder = "題名で探す";
+  find.setAttribute("aria-label", "並べるノートを題名で探す");
+  list.className = "shelfList";
+  const card = (title, note, run) => {
+    const b = document.createElement("button");
+    b.className = "shelfBook";
+    b.innerHTML = '<span class="cover" aria-hidden="true"></span><strong></strong><small></small>';
+    b.querySelector("strong").textContent = title;
+    b.querySelector("small").textContent = note;
+    b.onclick = run;
+    list.append(b);
+    return b;
+  };
+  const pick = async (id, pageId) => {
+    if (editor.inert) return;
+    closeChooser(true);
+    if (own.fresh) return void (await openBeside(id, pageId));
+    if (view !== front && !swapPane()) return showBars();
+    visiting = false;
+    await fillPane(id, pageId);
+    keepPair();
+  };
+  if (fresh) {
+    // 前回の組み合わせのうち、今のノートの相手。
+    const pair = readSplit().pair, mate = Array.isArray(pair) && pair.length === 2 && pair.some((p) => p?.[0] === book.id) &&
+      (pair[0][0] === book.id ? pair[1] : pair[0]), row = mate && rows.find((r) => r.id === mate[0]);
+    if (row) card("前回の組み合わせ", row.title, () => pick(...mate)).classList.add("last");
+  }
+  const here = view && view !== front ? rest.book : book;
+  if (!view) card("同じノートの別ページ", here.title, () => pick(here.id, (here.pages[index + 1] || here.pages[index]).pageId)).classList.add("last");
+  for (const row of rows) {
+    if (row.stamps || row.id === here.id) continue;
+    cards.set(card(row.title, row.count + "ページ ・ " + new Date(row.time).toLocaleDateString("ja-JP"), () => pick(row.id)), row);
+  }
+  find.oninput = () => {
+    const words = plain(find.value).split(/\s+/).filter(Boolean);
+    for (const [b, row] of cards) b.hidden = !words.every((w) => plain(row.title).includes(w));
+    for (const b of list.querySelectorAll(".last")) b.hidden = !!words.length;
+  };
+  el.append(find, list);
+  startCovers(cards, el);
+}
+function closeChooser(going = false) {
+  if (!chooser) return;
+  stopCovers();
+  chooser.el.remove();
+  if (chooser.fresh) chooser.view.bar?.remove();
+  chooser = null;
+  if (!going) showBars();
+}
+sideButton.onclick = () => {
+  if (chooser?.fresh) return closeChooser();
+  if (rest) return closePane(views().find((v) => v.slot === 1));
+  if (letGo()) openChooser();
+};
+const linkInk = button("quickEdit", "link", "写してリンク", takeRegion);
+linkInk.id = "linkInk";
+linkInk.append("写してリンク");
+const moreEdit = button("quickEdit", "ellipsis", "詳細", () =>
+  showEdit(null, true),
+);
+moreEdit.id = "moreEdit";
+$("returnEdit").onclick = () => showEdit();
+// ロックは添付ファイルではなく、このページの配置だけに付ける。
+function setImageLock(item, locked) {
+  if (layers.hidden || !canUseClipboard() || !item?.id) return;
+  const i = page.items.indexOf(item);
+  if (i < 0 || cutting(item) || !!item.locked === locked) return;
+  const next = { ...item };
+  if (locked) next.locked = true;
+  else delete next.locked;
+  checkpoint(null, true);
+  page.items[i] = next;
+  setGroup();
+  clear(preview);
+  save();
+}
+$("lockImage").onclick = () => {
+  if (!$("orderMenu").hidden && group?.lines.length === 1)
+    setImageLock(group.lines[0], true);
+};
+$("unlockImage").onclick = () => setImageLock(unlockTarget, false);
+function showEdit(at = null, details = false) {
+  if (!group && !at) return;
+  pastePoint = at;
+  const single = group?.images && group.lines.length === 1;
+  const images = single ? page.items.filter((s) => s.id && !cutting(s)) : [];
+  $("unlockImage").hidden = true;
+  moreEdit.hidden = !single;
+  $("front").hidden = $("behind").hidden = images.length < 2;
+  $("quickEdit").hidden = !!details;
+  $("orderMenu").hidden = details !== true;
+  const lines = group?.lines.filter((s) => s.pts) ?? [];
+  editNodes.hidden = !!at || !group || group.images || !(lines.length===1 ? controls(lines[0]) : triangleOf(lines));
+  editNodes.textContent = lines.length===3 ? "三角に結合" : "点を編集";
+  colorInk.hidden = !!at || !lines.length;
+  colorMenu.hidden = details !== "color";
+  turnInk.hidden = !!at || !lines.length || group.images;
+  stampInk.hidden = !!at || !!book.stamps;
+  linkInk.hidden = !!at;
+  const turned = turnMode();
+  turnMenu.hidden = details !== "turn";
+  if (!turnMenu.hidden) turnAngle.value = holdTurn().angle;
+  if (turned !== turnMode()) outline();
+  paints.forEach((b, i) => b.setAttribute("aria-pressed", lines.every((s) => s.c === inkColors[i])));
+  $("pasteHere").hidden = !at;
+  for (const b of [cutInk, copyInk, pasteInk, deleteInk]) b.hidden = !!at;
+  if (single) {
+    $("front").disabled = group.lines[0] === images.at(-1);
+    $("behind").disabled = group.lines[0] === images[0];
+  }
+  positionEdit(at);
+}
+function showUnlock(item, at) {
+  unlockTarget = item;
+  $("quickEdit").hidden = $("orderMenu").hidden = colorMenu.hidden = turnMenu.hidden = true;
+  $("unlockImage").hidden = false;
+  positionEdit(at);
+}
+function positionEdit(at) {
+  layers.hidden = false;
+  const w = layers.offsetWidth,
+    h = layers.offsetHeight;
+  const top = y + (at ? at[1] : group.t) * scale - h - 14;
+  const bottom = y + (at ? at[1] : group.b) * scale + 14;
+  const left = x + (at ? at[0] : (group.l + group.r) / 2) * scale - w / 2;
+  const clamp = (v, max) => Math.max(4, Math.min(v, max - 4));
+  layers.style.left =
+    desk.offsetLeft + clamp(left, desk.clientWidth - w) + "px";
+  layers.style.top =
+    desk.offsetTop +
+    clamp(top >= 4 ? top : bottom, desk.clientHeight - h) +
+    "px";
+}
+function reorderImage(front) {
+  if (
+    layers.hidden ||
+    $("orderMenu").hidden ||
+    !canUseClipboard() ||
+    group?.lines.length !== 1
+  )
+    return;
+  const selected = group.lines[0];
+  const images = page.items.filter((s) => s.id);
+  const i = images.indexOf(selected);
+  if (i < 0 || i === (front ? images.length - 1 : 0)) return;
+  images.splice(i, 1);
+  if (front) images.push(selected);
+  else images.unshift(selected);
+  checkpoint();
+  // 添付を共有する別の配置と区別し、手書きの位置と順序は保つ。
+  let j = 0;
+  page.items = page.items.map((s) => (s.id ? images[j++] : s));
+  setGroup();
+  repaintInk();
+  save();
+}
+// 切り抜き。見せる範囲だけを変え、元の画像と置き場所は残す。同じ画像のほかの配置には影響しない。
+const cropButton = document.createElement("button");
+cropButton.id = "cropButton";
+cropButton.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/></svg>切り抜き';
+$("lockImage").after(cropButton);
+cropButton.onclick = () => {
+  const item = group?.lines[0], img = item && bitmap?.get(item.id);
+  if (layers.hidden || !canUseClipboard() || group.lines.length !== 1 || !item.id || cutting(item)) return;
+  if (img && !(img instanceof Promise)) startCrop(item, img);
+};
+// 切り抜きは用紙の上でそのまま行う。用紙の面とは別の層に画像と枠を置き、ペンの入力には混ぜない。
+// box は画像に対する割合で [左, 上, 右, 下]。拡大しても用紙を動かしても、枠は画像に付いていく。
+const fullBox = ([l, t, r, b]) => l < 1e-6 && t < 1e-6 && r > 1 - 1e-6 && b > 1 - 1e-6;
+function startCrop(item, img) {
+  hideEdit();
+  const c = cropOf(item), canvas = $("cropImage");
+  const box = c ? [c.x, c.y, c.x + c.w, c.y + c.h] : [0, 0, 1, 1];
+  const wide = img.naturalWidth || img.width, high = img.naturalHeight || img.height;
+  const k = Math.min(1, 1600 / Math.max(wide, high));
+  canvas.width = Math.max(1, Math.round(wide * k));
+  canvas.height = Math.max(1, Math.round(high * k));
+  const g = canvas.getContext("2d");
+  g.imageSmoothingQuality = "high";
+  g.drawImage(img, 0, 0, canvas.width, canvas.height);
+  cropping = { item, box, first: String(box), drag: null };
+  clear(preview);
+  $("cropLayer").hidden = false;
+  placeCrop();
+}
+function placeCrop() {
+  if (!cropping) return;
+  const { item, box: [l, t, r, b] } = cropping, w = item.w * scale, h = item.h * scale;
+  const left = x + item.x * scale, top = y + item.y * scale;
+  $("cropLayer").style.cssText = "left:" + desk.offsetLeft + "px;top:" + desk.offsetTop + "px;width:" +
+    desk.clientWidth + "px;height:" + desk.clientHeight + "px";
+  $("cropArea").style.cssText = "left:" + (left - 22) + "px;top:" + (top - 22) + "px";
+  $("cropStage").style.cssText = "width:" + w + "px;height:" + h + "px";
+  $("cropFrame").style.cssText = "left:" + l * w + "px;top:" + t * h + "px;width:" + (r - l) * w + "px;height:" + (b - t) * h + "px";
+  $("cropReset").disabled = fullBox(cropping.box);
+  // ボタンは画像の上、入らなければ下。どちらにも入らなければ画面の下の端に置く。
+  const bar = $("cropBar"), bw = bar.offsetWidth, bh = bar.offsetHeight;
+  const above = top - bh - 26, below = top + h + 26, last = desk.clientHeight - bh - 6;
+  bar.style.left = Math.max(4, Math.min(left + w / 2 - bw / 2, desk.clientWidth - bw - 4)) + "px";
+  bar.style.top = (above >= 4 ? above : Math.min(below, last)) + "px";
+}
+function endCrop() {
+  if (!cropping) return;
+  cropping = null;
+  $("cropLayer").hidden = true;
+  $("cropImage").width = 0;
+}
+function cancelCrop() {
+  endCrop();
+  outline();
+  showEdit();
+}
+{
+  const area = $("cropArea");
+  // 端の辺もつかめるよう、画像の周りの余白でも受ける。
+  area.onpointerdown = (e) => {
+    if (!cropping || (e.pointerType === "mouse" && e.button !== 0)) return;
+    e.preventDefault();
+    const held = cropping.drag;
+    // 指が2本になったら、枠を動かすのをやめて、用紙の拡大と移動に回す。枠は、動かし始めたばかりなら元へ戻す。
+    if (e.pointerType === "touch" && (held?.touch || (!held && fingers.size))) {
+      if (held) {
+        if (Math.hypot(held.last[0] - held.at[0], held.last[1] - held.at[1]) < 24) cropping.box = held.box;
+        cropping.drag = null;
+        fingers.set(held.id, held.last);
+      }
+      fingers.set(e.pointerId, pos(e));
+      return placeCrop();
+    }
+    // 先に手のひらが触れていても、ペンを優先する。手のひらが動かした分は戻す。
+    if (held && !(held.touch && e.pointerType === "pen")) return;
+    if (held) {
+      cropping.box = held.box;
+      cropping.drag = null;
+      placeCrop();
+    }
+    if (e.pointerType === "pen") fingers.clear();
+    const { item, box } = cropping, [u, v] = pos(e), w = item.w * scale, h = item.h * scale;
+    const at = [(u - x) / w - item.x / item.w, (v - y) / h - item.y / item.h];
+    // 近い辺をつかむ。角では2つの辺が同時に動く。どの辺からも遠い内側では、範囲ごと動く。
+    // 小さい枠では、つかむ幅を枠の3分の1までにして、内側も持てるようにする。
+    const pick = (p, a, z, size) => {
+      const near = 26 / size, inner = Math.min(near, (z - a) / 3);
+      if (p < a - near || p > z + near) return -1;
+      return p < a + inner ? 1 : p > z - inner ? 2 : 0;
+    };
+    const sideX = pick(at[0], box[0], box[2], w), sideY = pick(at[1], box[1], box[3], h);
+    if (sideX < 0 || sideY < 0) return;
+    cropping.drag = { id: e.pointerId, touch: e.pointerType === "touch", at: [u, v], last: [u, v], box, sideX, sideY };
+    try { area.setPointerCapture(e.pointerId); } catch {}
+  };
+  area.onpointermove = (e) => {
+    const drag = cropping?.drag;
+    if (drag?.id !== e.pointerId || !drag) return;
+    const { item } = cropping, [u, v] = drag.last = pos(e), w = item.w * scale, h = item.h * scale;
+    const dx = (u - drag.at[0]) / w, dy = (v - drag.at[1]) / h, [l, t, r, b] = drag.box;
+    const limit = (value, min, max) => Math.max(min, Math.min(max, value));
+    // 画面で24pxより小さくはしない。元から小さい枠は、その大きさまで。
+    const leastX = Math.min(24 / w, r - l), leastY = Math.min(24 / h, b - t);
+    if (!drag.sideX && !drag.sideY) {
+      const mx = limit(dx, -l, 1 - r), my = limit(dy, -t, 1 - b);
+      cropping.box = [l + mx, t + my, r + mx, b + my];
+    } else cropping.box = [
+      drag.sideX === 1 ? limit(l + dx, 0, r - leastX) : l,
+      drag.sideY === 1 ? limit(t + dy, 0, b - leastY) : t,
+      drag.sideX === 2 ? limit(r + dx, l + leastX, 1) : r,
+      drag.sideY === 2 ? limit(b + dy, t + leastY, 1) : b,
+    ];
+    placeCrop();
+  };
+  area.onpointerup = area.onpointercancel = (e) => {
+    if (cropping?.drag?.id === e.pointerId) cropping.drag = null;
+  };
+}
+$("cropReset").onclick = () => {
+  cropping.drag = null;
+  cropping.box = [0, 0, 1, 1];
+  placeCrop();
+};
+$("cropCancel").onclick = cancelCrop;
+$("cropDone").onclick = () => {
+  const { item, box, first } = cropping;
+  if (String(box) === first) return cancelCrop();
+  if (!canUseClipboard() || page.items.indexOf(item) < 0) return;
+  const next = { ...item }, [l, t, r, b] = box;
+  if (fullBox(box)) delete next.crop;
+  else next.crop = { x: l, y: t, w: r - l, h: b - t };
+  checkpoint(null, true);
+  page.items = page.items.map((s) => (s === item ? next : s));
+  setGroup([next]);
+  showEdit();
+  repaintInk();
+  save();
+};
+$("front").onclick = () => reorderImage(true);
+$("behind").onclick = () => reorderImage(false);
+
+function syncGroup() {
+  magnet.hidden = !group;
+  magnet.classList.toggle("active", snapEnabled);
+  magnet.setAttribute("aria-pressed", String(snapEnabled));
+  cutInk.disabled = !group;
+  deleteInk.disabled = !group;
+  copyInk.disabled = !group;
+  pasteInk.disabled = !clip;
+  copyInk.classList.toggle("active", !!group && group.lines === clip?.lines);
+}
+function setGroup(lines = [], path) {
+  nodesMode = nodeDrag = null;
+  endCrop();
+  hideEdit();
+  turnMenu.hidden = true;
+  directTap = null;
+  group = null;
+  if (lines.length) {
+    let l = Infinity,
+      t = Infinity,
+      r = -Infinity,
+      b = -Infinity,
+      images = false;
+    for (const s of lines) {
+      if (s.id) {
+        const f = imageFrame(s);
+        images = true;
+        l = Math.min(l, f.x);
+        t = Math.min(t, f.y);
+        r = Math.max(r, f.x + f.w);
+        b = Math.max(b, f.y + f.h);
+      } else
+        for (const [a, z] of s.pts) {
+          const pad = s.w / 2;
+          l = Math.min(l, a - pad);
+          r = Math.max(r, a + pad);
+          t = Math.min(t, z - pad);
+          b = Math.max(b, z + pad);
+        }
+    }
+    if (images) {
+      path = new Path2D();
+      path.rect(l, t, r - l, b - t);
+    }
+    group = { lines, path, images, members: new Set(lines), l, t, r, b };
+  }
+  syncGroup();
+}
+function limitInk(g, dx, dy) {
+  const bound = (d, min, max) => Math.max(min, Math.min(max, d));
+  // 端からはみ出した線は、現在位置からさらに外側へ動かさない。
+  return [
+    bound(dx, Math.min(0, -g.l), Math.max(0, W - g.r)),
+    bound(dy, Math.min(0, -g.t), Math.max(0, H - g.b)),
+  ];
+}
+function placeInk(g, [dx, dy, k = 1], paste) {
+  const shifted = g.lines.map((s) =>
+    s.id
+      ? { ...s, x: s.x * k + dx, y: s.y * k + dy, w: s.w * k, h: s.h * k }
+      : {
+          ...s,
+          w: s.w * k,
+          ...(s.grid ? { grid: s.grid * k } : {}),
+          pts: s.pts.map(([a, b, ...rest]) => [
+            a * k + dx,
+            b * k + dy,
+            ...rest,
+          ]),
+        },
+  );
+  const path = new Path2D();
+  path.addPath(g.path, new DOMMatrix().translate(dx, dy).scale(k));
+  if (paste && awayCut)
+    return transferSelection(awayCut, page.items.concat(shifted), { shifted, path });
+  const edits = paste ? null : new Map(g.lines.map((s, i) => [s, shifted[i]]));
+  const source = paste ? cutPage : null;
+  const remaining = source?.items.filter((s) => !g.members.has(s));
+  if (source && source.items.length - remaining.length !== g.lines.length) {
+    cancelCut();
+    return alert("元のページが変わったためカットを中止しました。");
+  }
+  if (source) clearCut();
+  checkpoint(source && source !== page ? source : null);
+  if (source) source.items = remaining;
+  page.items = paste
+    ? page.items.concat(shifted)
+    : page.items.map((s) => edits.get(s) ?? s);
+  setGroup(shifted, path);
+  showEdit();
+  if (paste && g.images) draw();
+  else repaintInk();
+  save();
+}
+// 表示中の画像を使い、読み込み中の画像の完了通知はそのまま受け取る。
+function repaintInk() {
+  paintPage(page.items.filter((s) => s.id));
+}
+let outlineFrame = 0;
+function outline() {
+  if (outlineFrame) cancelAnimationFrame(outlineFrame);
+  outlineFrame = 0;
+  clear(preview);
+  if ((!loop && !group) || cropping) return;
+  begin(preview);
+  if (nodesMode) {
+    const shape = nodeDrag?.pts ? {...group.lines[0],pts:nodeDrag.pts} : null;
+    if (shape) render(preview,shape);
+    preview.lineWidth = 2/scale;
+    preview.strokeStyle = "#1560cf";
+    preview.fillStyle = "white";
+    for (const [u,v] of (shape && controls(shape) || nodesMode).nodes) {
+      preview.beginPath();
+      preview.arc(u,v,6/scale,0,2*Math.PI);
+      preview.fill();
+      preview.stroke();
+    }
+    preview.restore();
+    return;
+  }
+  const k = delta?.[2] ?? 1;
+  if (spin) {
+    const { from, u, v } = turning;
+    preview.translate(spin.shift[0] + u, spin.shift[1] + v);
+    preview.rotate(spin.angle * Math.PI / 180);
+    preview.translate(-u, -v);
+    for (const s of from) render(preview, s);
+    preview.globalAlpha = 1;
+  } else if (delta) {
+    preview.translate(delta[0], delta[1]);
+    preview.scale(k, k);
+    if (group.images)
+      for (const s of group.lines) if (s.id) paintImage(preview, s);
+    for (const s of group.lines) if (s.pts) render(preview, s);
+    preview.globalAlpha = 1;
+  }
+  preview.lineWidth = 2 / (scale * k);
+  preview.strokeStyle = "#1560cf";
+  preview.setLineDash([6 / (scale * k), 4 / (scale * k)]);
+  if (loop) {
+    // 描いている間は開いた線。離した時点でだけ閉じる。
+    preview.beginPath();
+    for (const [a, b] of polygon()) preview.lineTo(a, b);
+    if (rectangle.checked) preview.closePath();
+    preview.stroke();
+  } else {
+    preview.fillStyle = "rgba(57,139,255,.07)";
+    const path = spin ? turning.path : group.path;
+    preview.fill(path, "evenodd");
+    preview.stroke(path);
+    preview.setLineDash([]);
+    preview.fillStyle = "white";
+    for (const [a, b] of turnMode() ? [] : corners()) {
+      preview.beginPath();
+      preview.arc(a, b, 5 / (scale * k), 0, 2 * Math.PI);
+      preview.fill();
+      preview.stroke();
+    }
+  }
+  preview.restore();
+  if (delta && snapping) drawGuides();
+  if (!loop && turnMode()) drawKnob();
+}
+function polygon() {
+  if (!rectangle.checked || loop.length < 2) return loop;
+  const [a, b] = loop[0],
+    [c, d] = loop.at(-1);
+  return [
+    [a, b],
+    [c, b],
+    [c, d],
+    [a, d],
+  ];
+}
+function corners() {
+  const { l, t, r, b } = group;
+  return [
+    [l, t],
+    [r, t],
+    [r, b],
+    [l, b],
+  ];
+}
+function handleAt(a, b) {
+  if (!group || turnMode()) return null;
+  const pts = corners();
+  const radius = Math.min(
+    15 / scale,
+    Math.hypot(group.r - group.l, group.b - group.t) * 0.28,
+  );
+  const i = pts.findIndex(([u, v]) => Math.hypot(a - u, b - v) <= radius);
+  return i < 0 ? null : pts[(i + 2) % 4];
+}
+function inGroup(a, b) {
+  if (group?.images)
+    return a >= group.l && a <= group.r && b >= group.t && b <= group.b;
+  return group && preview.isPointInPath(group.path, a, b, "evenodd");
+}
+// ドラッグ開始時だけ他の画像を調べる。選択した配置は同じ添付の別の配置と区別する。
+function snapTargets(g, resizing) {
+  const targets = { x: [], y: [], size: [], lock: {}, rows: { x: [], y: [] } };
+  for (const item of page.items) {
+    if (!visibleImages.has(item) || g.members.has(item) || cutting(item)) continue;
+    const s = imageFrame(item);
+    if (resizing) {
+      targets.size.push(
+        { value: s.w / (g.r - g.l), s, axis: "x" },
+        { value: s.h / (g.b - g.t), s, axis: "y" },
+      );
+      continue;
+    }
+    for (const [axis, a, b, c, d] of [
+      ["x", g.l, g.r, s.x, s.x + s.w],
+      ["y", g.t, g.b, s.y, s.y + s.h],
+    ]) {
+      if (g.images) {
+        const low = axis === "x" ? s.y : s.x;
+        const high = low + (axis === "x" ? s.h : s.w);
+        targets.rows[axis].push({ start: c, end: d, low, high });
+      }
+      for (const edge of [c, d])
+        for (const from of [a, b])
+          targets[axis].push({ value: edge - from, edge });
+      targets[axis].push({
+        value: (c + d - a - b) / 2,
+        edge: (c + d) / 2,
+        center: true,
+      });
+    }
+  }
+  for (const row of Object.values(targets.rows))
+    row.sort((a, b) => a.start - b.start);
+  return targets;
+}
+// 同じ行・列で隣り合う画像だけを見る。間に入れる場合と両端に足す場合。
+function equalGaps(axis, shift, cross) {
+  const row = snapping.rows[axis];
+  if (row.length < 2) return [];
+  const [a, b, c, d] =
+    axis === "x"
+      ? [group.l, group.r, group.t, group.b]
+      : [group.t, group.b, group.l, group.r];
+  const middle = (a + b) / 2 + shift;
+  let prev, left, right, next;
+  for (const item of row) {
+    if (item.high <= c + cross || item.low >= d + cross) continue;
+    if ((item.start + item.end) / 2 < middle) {
+      prev = left;
+      left = item;
+    } else if (!right) right = item;
+    else {
+      next = item;
+      break;
+    }
+  }
+  const result = [];
+  function add(first, second, value, gap, start, end) {
+    if (
+      gap <= 0 ||
+      (left && a + value < left.end - 1e-6) ||
+      (right && b + value > right.start + 1e-6)
+    )
+      return;
+    const low = Math.max(first.low, second.low, c + cross);
+    const high = Math.min(first.high, second.high, d + cross);
+    if (low >= high) return;
+    result.push({ value, gap, start, end, mid: (low + high) / 2 });
+  }
+  if (prev && left) {
+    const gap = left.start - prev.end;
+    add(prev, left, left.end + gap - a, gap, prev.end, left.end);
+  }
+  if (right && next) {
+    const gap = next.start - right.end;
+    add(right, next, right.start - gap - b, gap, right.start - gap, right.end);
+  }
+  if (left && right) {
+    const gap = (right.start - left.end - (b - a)) / 2;
+    add(left, right, left.end + gap - a, gap, left.end, right.start - gap);
+  }
+  return result;
+}
+// 画面上で6px以内なら吸着し、10px離れるまで同じ候補を維持する。
+function snapValue(axis, value, pixels, min, max, gaps = []) {
+  let last = snapping.lock[axis];
+  if (last?.gap) last = gaps.find((g) => g.value === last.value);
+  if (last && Math.abs(last.value - value) * pixels <= 10) {
+    snapping.lock[axis] = last;
+    return last.value;
+  }
+  let best = null,
+    distance = 6;
+  for (const candidates of [gaps, snapping[axis]]) {
+    for (const target of candidates) {
+      if (target.value < min || target.value > max) continue;
+      const diff = Math.abs(target.value - value) * pixels;
+      if (diff <= distance) {
+        best = target;
+        distance = diff;
+      }
+    }
+  }
+  snapping.lock[axis] = best;
+  return best?.value ?? value;
+}
+function drawGuides() {
+  const { x: horizontal, y: vertical, size } = snapping.lock;
+  if (!horizontal && !vertical && !size) return;
+  begin(preview);
+  preview.strokeStyle = "rgba(217, 55, 133, 0.68)";
+  preview.lineWidth = 1 / scale;
+  preview.beginPath();
+  function line(x1, y1, x2, y2) {
+    preview.moveTo(x1, y1);
+    preview.lineTo(x2, y2);
+  }
+  function guide(target, alongX) {
+    if (!target) return;
+    preview.beginPath();
+    const { gap, mid, start, end, edge, center } = target;
+    preview.setLineDash(center ? [1 / scale, 4 / scale] : []);
+    preview.lineCap = center ? "round" : "butt";
+    if (gap) {
+      const tick = 5 / scale;
+      const mark = (a, b, c, d) =>
+        alongX ? line(a, b, c, d) : line(b, a, d, c);
+      for (const a of [start, end]) {
+        mark(a, mid, a + gap, mid);
+        for (const u of [a, a + gap]) mark(u, mid - tick, u, mid + tick);
+      }
+    } else if (alongX) line(edge, 0, edge, H);
+    else line(0, edge, W, edge);
+    preview.stroke();
+  }
+  guide(horizontal, true);
+  guide(vertical, false);
+  if (size) {
+    const { s, axis, value: k } = size;
+    const [dx, dy] = delta;
+    const l = group.l * k + dx,
+      t = group.t * k + dy;
+    for (const [a, b] of [
+      [s.x, s.y],
+      [l, t],
+    ]) {
+      if (axis === "x") line(a, b, a + s.w, b);
+      else line(a, b, a, b + s.h);
+    }
+    preview.stroke();
+  }
+  preview.restore();
+}
+let loopImages;
+function startLoop(a, b) {
+  if (nodesMode) {
+    const i = nodeAt(a,b);
+    if (i>=0) {
+      nodeDrag = {i,pts:group.lines[0].pts};
+      delta = [0,0];
+      return repaintInk();
+    }
+    setGroup();
+  }
+  if (onKnob(a, b)) {
+    startSpin(a, b);
+    snapping = null;
+    delta = [0, 0];
+    return repaintInk();
+  }
+  anchor = handleAt(a, b);
+  if (anchor || inGroup(a, b)) {
+    snapping = snapEnabled ? snapTargets(group, !!anchor) : null;
+    delta = [0, 0];
+    repaintInk();
+  } else {
+    setGroup();
+    region = null;
+    loop = [start];
+    // 囲んでいる間に読み終わった画像を、意図せず移動・削除しない。
+    loopImages = new WeakSet(visibleImages);
+    holdForPaste(start, null);
+    outline();
+  }
+}
+function transformAt([a, b]) {
+  const dx = a - start[0],
+    dy = b - start[1];
+  if (Math.hypot(dx, dy) * scale <= 2) {
+    if (snapping) snapping.lock = {};
+    return [0, 0];
+  }
+  if (!anchor) {
+    const shift = limitInk(group, dx, dy);
+    if (!snapping) return shift;
+    return [
+      snapValue(
+        "x",
+        shift[0],
+        scale,
+        Math.min(0, -group.l),
+        Math.max(0, W - group.r),
+        equalGaps("x", shift[0], shift[1]),
+      ),
+      snapValue(
+        "y",
+        shift[1],
+        scale,
+        Math.min(0, -group.t),
+        Math.max(0, H - group.b),
+        equalGaps("y", shift[1], shift[0]),
+      ),
+    ];
+  }
+  const [u, v] = anchor;
+  const sx = start[0] - u,
+    sy = start[1] - v;
+  const maxX = u === group.l ? W - u : u;
+  const maxY = v === group.t ? H - v : v;
+  const max = Math.max(
+    1,
+    Math.min(6, maxX / (group.r - group.l), maxY / (group.b - group.t)),
+  );
+  let k = Math.max(
+    0.1,
+    Math.min(max, 1 + (dx * sx + dy * sy) / (sx * sx + sy * sy)),
+  );
+  if (snapping) k = snapValue("size", k, scale * Math.hypot(sx, sy), 0.1, max);
+  return [u * (1 - k), v * (1 - k), k];
+}
+// 記録点が両方とも外でも、間の線が囲みを横切れば一画を選ぶ。
+// 輪郭の頂点だけに触れる場合を除くため、交点間の内外を確かめる。
+function crossesLoop(from, to, polygon, path) {
+  const x = from[0],
+    y = from[1],
+    dx = to[0] - x,
+    dy = to[1] - y;
+  let prev = polygon.at(-1);
+  let side = dx * (prev[1] - y) - dy * (prev[0] - x);
+  let cuts;
+  for (const next of polygon) {
+    const nextSide = dx * (next[1] - y) - dy * (next[0] - x);
+    if (side > 0 !== nextSide > 0) {
+      const t =
+        ((prev[0] - x) * (next[1] - prev[1]) -
+          (prev[1] - y) * (next[0] - prev[0])) /
+        (nextSide - side);
+      if (t > 0 && t < 1) (cuts ??= []).push(t);
+    }
+    prev = next;
+    side = nextSide;
+  }
+  if (!cuts || cuts.length < 2) return false;
+  // 凹形や交差した輪郭では、輪郭をたどる順番と筆跡をたどる順番が異なる。
+  cuts.sort((a, b) => a - b);
+  for (let i = 1; i < cuts.length; i++) {
+    if (cuts[i] - cuts[i - 1] < 1e-9) continue;
+    const mid = (cuts[i - 1] + cuts[i]) / 2;
+    if (preview.isPointInPath(path, x + dx * mid, y + dy * mid, "evenodd"))
+      return true;
+  }
+  return false;
+}
+function endLoop(e) {
+  if (nodeDrag) {
+    const p = e && point(e);
+    const pts = p && Math.hypot(p[0]-start[0],p[1]-start[1])*scale>2 && movedNodes(p);
+    nodeDrag = delta = null;
+    if (pts && canUseClipboard()) return replaceShape(pts);
+    return repaintInk();
+  }
+  if (spin) {
+    if (e) spinTo(point(e));
+    const { angle } = spin;
+    spin = delta = null;
+    return e ? turnTo(angle) : repaintInk();
+  }
+  if (delta) {
+    const shift = e ? transformAt(point(e)) : null;
+    delta = null;
+    snapping = null;
+    if (shift && (shift[0] || shift[1] || (shift[2] ?? 1) !== 1))
+      return placeInk(group, shift, false);
+    if (e) showEdit();
+    return repaintInk();
+  }
+  if (e && loop?.length && (rectangle.checked || loop.length >= 2)) {
+    // pointerup が最後の移動点より先にある場合も、離した場所を終点にする。
+    const end = point(e),
+      last = loop.at(-1);
+    if (end[0] !== last[0] || end[1] !== last[1]) loop.push(end);
+  }
+  // 投げ縄のまま、ペンで印を軽く押した時も開く。
+  if (e && loop?.every(([a, b]) => Math.hypot(a - start[0], b - start[1]) * scale < 6)) {
+    const mark = markAt(start);
+    if (mark) {
+      loop = null;
+      outline();
+      return follow(mark.link);
+    }
+  }
+  if (e && loop) loop = polygon();
+  if (e && loop?.length >= 3) {
+    const path = new Path2D();
+    let left = Infinity,
+      right = -Infinity,
+      top = Infinity,
+      bottom = -Infinity;
+    for (const [a, b] of loop) {
+      path.lineTo(a, b);
+      left = Math.min(left, a);
+      right = Math.max(right, a);
+      top = Math.min(top, b);
+      bottom = Math.max(bottom, b);
+    }
+    path.closePath();
+    // まず記録点を調べ、必要な線分だけ輪郭と照合する。線幅は含めない。
+    function hits(s) {
+      if (s.id) {
+        const f = imageFrame(s);
+        if (
+          !loopImages.has(s) || !visibleImages.has(s) ||
+          s.locked ||
+          !pickImages.checked ||
+          right <= f.x ||
+          left >= f.x + f.w ||
+          bottom <= f.y ||
+          top >= f.y + f.h
+        )
+          return false;
+        // 囲みが画像内、画像が囲み内、辺だけが交差する場合を区別する。
+        if (
+          loop.some(
+            ([a, b]) => a > f.x && a < f.x + f.w && b > f.y && b < f.y + f.h,
+          )
+        )
+          return true;
+        const box = [
+          [f.x, f.y],
+          [f.x + f.w, f.y],
+          [f.x + f.w, f.y + f.h],
+          [f.x, f.y + f.h],
+        ];
+        return box.some(
+          ([a, b], i) =>
+            preview.isPointInPath(path, a, b, "evenodd") ||
+            crossesLoop(box[i], box[(i + 1) % 4], loop, path),
+        );
+      }
+      if (!pickInk.checked || !s.pts?.length) return false;
+      let prev;
+      for (const pt of s.pts) {
+        const a = pt[0],
+          b = pt[1];
+        if (
+          a >= left - 1 &&
+          a <= right + 1 &&
+          b >= top - 1 &&
+          b <= bottom + 1 &&
+          preview.isPointInPath(path, a, b, "evenodd")
+        )
+          return true;
+        if (
+          prev &&
+          Math.max(prev[0], a) >= left &&
+          Math.min(prev[0], a) <= right &&
+          Math.max(prev[1], b) >= top &&
+          Math.min(prev[1], b) <= bottom &&
+          crossesLoop(prev, pt, loop, path)
+        )
+          return true;
+        prev = pt;
+      }
+      return false;
+    }
+    if (right > left && bottom > top)
+      setGroup(
+        page.items.filter((s) => !cutting(s) && hits(s)),
+        path,
+      );
+    const l = Math.max(0, left), t = Math.max(0, top), w = Math.min(W, right) - l, h = Math.min(H, bottom) - t;
+    region = w * scale >= 24 && h * scale >= 24 ? [l, t, w, h] : null;
+  }
+  loop = null;
+  outline();
+  if (e && !group && region) showRegion();
+  else if (e) showEdit();
+}
+choose(tool);
+button("tools", "image-plus", "画像を挿入", () => pick("image/*", insert));
+const stampButton = button("tools", "stamp", "スタンプ", () => stampPanel.hidden ? openStamps() : closeStamps());
+stampButton.id = "stamps";
+stampButton.setAttribute("aria-expanded", "false");
+const touch = button("tools", "fingerprint", "指書き", () => {
+  finger = !finger;
+  touch.classList.toggle("active", finger);
+});
+const penMode = document.createElement("select");
+penMode.id = "penMode";
+penMode.title = "ペンの線幅";
+penMode.setAttribute("aria-label", penMode.title);
+penMode.add(new Option("細い入り", "entry"));
+penMode.add(new Option("均一", "fixed"));
+penMode.add(new Option("筆圧", "pressure"));
+penMode.value = "fixed";
+try {
+  const saved = localStorage.getItem("sora.penMode");
+  if (["fixed", "entry", "pressure"].includes(saved)) penMode.value = saved;
+} catch {}
+function rememberMode() {
+  try { localStorage.setItem("sora.penMode", penMode.value); } catch {}
+}
+penMode.onchange = () => { rememberMode(); choose("pen"); };
+const inkMode = document.createElement("select");
+inkMode.id = "inkMode";
+inkMode.style.width = "88px";
+inkMode.title = "ペンの補正（新しい線のみ）";
+inkMode.setAttribute("aria-label", inkMode.title);
+inkMode.add(new Option("曲線", "flow"));
+inkMode.add(new Option("自然", "distance"));
+inkMode.add(new Option("自然（旧）", "steady"));
+inkMode.add(new Option("現行", ""));
+inkMode.add(new Option("補正・弱", "soft"));
+inkMode.add(new Option("補正・強", "smooth"));
+inkMode.onchange = () => choose("pen");
+// 比較版の診断は、ページを開いてからの件数と、「抜けた」を押した時の直前10秒だけ。
+// 残すのは手とペンが着いた・離れた時刻の差だけで、位置・筆圧・書いた内容は残さない。送信もしない。
+const missKey = "sora-missed";
+let contacts = [], landedHands = new Map(), lastHand = -Infinity;
+function noteContact(kind, what, id, time) {
+  // k: 手・ペン・T（TouchだけのペンをPointerと照合する）、w: 着・離・消。
+  contacts.push({ k: kind, w: what, id, t: time });
+  if (contacts.length > 600) contacts = contacts.filter((c) => c.t > time - 11000);
+  if (kind === "手") {
+    if (what === "着") landedHands.set(id, (lastHand = time));
+    else landedHands.delete(id);
+  } else if (kind === "ペン" && what === "着") {
+    const gap = time - lastHand;
+    if (gap >= 0 && gap <= 1000) { counts.soon++; if (gap <= 300) counts.near++; }
+  }
+}
+function readMissed() {
+  try {
+    const list = JSON.parse(window.localStorage.getItem(missKey));
+    return Array.isArray(list) ? list.filter(Array.isArray) : [];
+  } catch { return []; }
+}
+// 押した時を0秒として、接触ごとの始まりと終わりにまとめる。
+function missedTail(now) {
+  const near = contacts.filter((c) => c.t > now - 10000 && c.t <= now), rows = [], open = new Map();
+  for (const c of near) {
+    const at = Math.round(c.t - now), key = c.k + c.id;
+    if (c.w === "着") {
+      const row = [c.k, at, null, ""];
+      if (c.k === "T" && rows.some((r) => r[0] === "ペン" && Math.abs(r[1] - at) <= 50)) continue;
+      if (c.k === "ペン") {
+        const twin = rows.findIndex((r) => r[0] === "T" && Math.abs(r[1] - at) <= 50);
+        if (twin >= 0) rows.splice(twin, 1);
+      }
+      rows.push(row);
+      open.set(key, row);
+    } else {
+      const row = open.get(key);
+      if (row) { row[2] = at; row[3] = c.w; open.delete(key); }
+      else if (c.k !== "T") rows.push([c.k, null, at, c.w]);
+    }
+  }
+  return rows;
+}
+const second = (ms) => (ms / 1000).toFixed(2);
+function missedText(all, n) {
+  const rows = all.filter((r) => r[0] !== "試し"); // 第12版で残した記録には「試し」の印がある。
+  const pens = rows.filter((r) => r[0] !== "手" && r[1] !== null), hands = rows.filter((r) => r[0] === "手");
+  const during = (a, b) => hands.some((h) => (h[1] ?? -Infinity) < b && (h[2] ?? Infinity) > a);
+  const gaps = pens.map((r, i) => [r[2] ?? r[1], pens[i + 1]?.[1] ?? 0]).filter(([a, b]) => b > a);
+  const last = gaps.pop(), longest = gaps.sort((p, q) => q[1] - q[0] - (p[1] - p[0])).slice(0, 4).sort((p, q) => p[0] - q[0]);
+  const gap = ([a, b]) => second(a) + "〜" + second(b) + "（" + second(b - a) + "秒・" + (during(a, b) ? "手あり" : "手なし") + "）";
+  const lines = [n + "回目　押す前10秒に ペン " + pens.length + " ／ 手 " + hands.length];
+  if (longest.length) lines.push("ペンが来なかった間　" + longest.map(gap).join("、"));
+  if (last) lines.push("最後のペンから押すまで　" + gap(last));
+  for (const h of hands) {
+    const next = h[1] === null ? null : pens.find((r) => r[1] >= h[1]);
+    lines.push("手　" + (h[1] === null ? "前から" : second(h[1])) + "〜" + (h[2] === null ? "続く" : second(h[2]) + (h[3] === "消" ? "取消" : "")) +
+      (next ? "、次のペンまで " + second(next[1] - h[1]) + "秒" : ""));
+  }
+  const odd = rows.filter((r) => r[0] === "T").length, ends = rows.filter((r) => r[0] === "ペン" && r[1] === null && r[2] > -9000).length;
+  if (odd || ends) lines.push("Touchだけのペン " + odd + " ／ 終わりだけのペン " + ends);
+  return lines.join("\n");
+}
+function newCounts() {
+  return { pen: 0, touch: 0, other: 0, stylus: 0, direct: 0, cancel: 0, penCancel: 0, recovered: 0, otherTool: 0,
+    starts: 0, finishes: 0, dots: 0, lostPointer: 0, lostTouch: 0, near: 0, soon: 0, withHand: 0, late: 0, wait: 0 };
+}
+let counts = newCounts();
+$("inspectInk").onclick = () => {
+  if (!ready || !page) return;
+  const n = page.items.filter(s => s.pts && !s.marker).length;
+  $("inkStats").textContent = [
+    "ページを開いてから、または計測リセット後",
+    "Pointer開始　ペン " + counts.pen + " ／ タッチ " + counts.touch + " ／ その他 " + counts.other,
+    "Touch開始　ペン " + counts.stylus + " ／ その他 " + counts.direct,
+    "中断通知 " + counts.cancel + " 件",
+    "ペンの中断通知 " + counts.penCancel + " ／ 移動から復帰 " + counts.recovered + " ／ 他の道具でのペン接触 " + counts.otherTool,
+    "ペンの開始 " + counts.starts + " ／ 確定 " + counts.finishes + "（うち点 " + counts.dots + "）",
+    "書き始めが届かず、終わりだけ届いた画　Pointer " + counts.lostPointer + " ／ Touch " + counts.lostTouch,
+    "手が触れたままペンが届いた回数 " + counts.withHand,
+    "手が着いた直後に届いたペン　0.3秒以内 " + counts.near + " ／ 1秒以内 " + counts.soon,
+    "書き始めの受け取りの遅れ　最長 " + Math.round(counts.wait) + " ms（40 ms以上 " + counts.late + " 回）",
+    "画面の位置を戻した回数 " + shifts + " ／ 画面の拡大 " + Math.round((window.visualViewport?.scale ?? 1) * unit * 100) + "%",
+    "座標の細かさ " + (unit > 1 ? unit + "倍" : whole ? "標準" : "小数あり"),
+    "ページ内 " + n + " 画（点を含む・蛍光ペンを除く）",
+    "指書き " + (finger ? "オン" : "オフ"),
+  ].join("\n");
+  const missed = readMissed();
+  $("missedStats").textContent = missed.length
+    ? "「抜けた」の記録 " + missed.length + " 回（新しい順に3回まで。0が押した時）\n\n" +
+      missed.map((rows, i) => missedText(rows, i + 1)).slice(-3).reverse().join("\n\n")
+    : "「抜けた」の記録　なし";
+  $("inkDialog").showModal();
+  // 閉じるボタンに合わせて下まで動くので、記録が見える先頭に戻す。
+  $("inkDialog").scrollTop = 0;
+};
+$("resetInk").onclick = () => {
+  counts = newCounts();
+  try { window.localStorage.removeItem(missKey); } catch {}
+  $("inkDialog").close();
+};
+$("closeInk").onclick = () => $("inkDialog").close();
+const holdShape = document.createElement("button");
+holdShape.id = "holdShape";
+holdShape.textContent = "止めて整形";
+holdShape.title = "ペンで描いて止めると図形に整える";
+holdShape.setAttribute("aria-pressed", "false");
+holdShape.onclick = () => {
+  holdShape.setAttribute("aria-pressed", String(holdShape.getAttribute("aria-pressed") !== "true"));
+};
+$("tools").append(penMode, inkMode);
+// 消しゴムの間は、線の設定の代わりに出す。
+const returnTool = document.createElement("button");
+returnTool.id = "returnTool";
+returnTool.textContent = "消したら戻る";
+returnTool.title = "消したら前の道具に戻る";
+returnTool.hidden = true;
+returnTool.onclick = () => {
+  autoReturn = !autoReturn;
+  try { localStorage.setItem(returnKey, autoReturn ? "return" : "stay"); } catch {}
+  showKit();
+};
+$("tools").append(returnTool);
+const partTool = document.createElement("button");
+partTool.id = "partTool";
+partTool.textContent = "部分だけ消す";
+partTool.title = "触れた所だけを消す";
+partTool.onclick = () => {
+  if (active !== null) return;
+  erasePart = !erasePart;
+  try { localStorage.setItem(partKey, erasePart ? "part" : "stroke"); } catch {}
+  showKit();
+};
+const eraseSize = document.createElement("select");
+eraseSize.id = "eraseSize";
+eraseSize.title = "消しゴムの大きさ";
+eraseSize.setAttribute("aria-label", eraseSize.title);
+for (const [label,value] of [["小",.5],["標準",1],["大",2]]) eraseSize.add(new Option(label,value));
+eraseSize.value = "1";
+try {
+  const saved = localStorage.getItem("sora.eraseSize");
+  if (["0.5","1","2"].includes(saved)) eraseSize.value = saved;
+} catch {}
+eraseSize.onchange = () => {
+  try { localStorage.setItem("sora.eraseSize",eraseSize.value); } catch {}
+};
+returnTool.before(eraseSize,partTool);
+// 蛍光ペンの間だけ、ペンの線の設定の代わりに出す。
+const straightInk = document.createElement("button");
+straightInk.id = "straightInk";
+straightInk.title = "蛍光ペンをまっすぐ引く";
+straightInk.textContent = "まっすぐ";
+straightInk.onclick = () => {
+  if (active === null) changeKit({ straight: !kits.marker.straight });
+};
+$("tools").append(straightInk);
+const widths = document.createElement("select");
+widths.title = "太さ";
+for (const w of inkWidths) widths.add(new Option("", w));
+widths.onchange = () => changeKit({ width: +widths.value });
+$("tools").append(widths);
+const swatches = inkColors.map((c) => {
+  const b = document.createElement("button");
+  b.className = "color";
+  b.innerHTML = '<span style="background:' + c + '"></span>';
+  b.onclick = () => {
+    changeKit({ color: c });
+    if (tool !== kit && tool !== "shape") choose(kit);
+  };
+  $("tools").append(b);
+  return b;
+});
+showKit = () => {
+  ({ color, width } = kits[kit]);
+  widths.value = width;
+  // 蛍光ペンの線は、選んだ太さの9倍で描く。表示も実際の太さにする。
+  for (const o of widths.options) o.textContent = (o.value * 0.15 * (kit === "marker" ? 9 : 1)).toFixed(2) + " mm";
+  swatches.forEach((b, i) => b.classList.toggle("active", inkColors[i] === color));
+  holdShape.hidden = penMode.hidden = inkMode.hidden = tool !== "pen";
+  // 消しゴムと投げ縄では使わない。並びを画面の幅に収める。
+  widths.hidden = tool === "erase" || tool === "lasso";
+  straightInk.hidden = tool !== "marker";
+  straightInk.setAttribute("aria-pressed", String(!!kits.marker.straight));
+  eraseSize.hidden = returnTool.hidden = partTool.hidden = tool !== "erase";
+  partTool.setAttribute("aria-pressed", String(erasePart));
+  returnTool.setAttribute("aria-pressed", String(autoReturn));
+};
+// 種類・色・太さ・書き方の組を登録し、1回押して替える。この端末の設定に残し、ノートやZIPには入れない。
+const penSetKey = "sora.penSet.v1", mostPens = 12;
+const penBar = document.createElement("div");
+penBar.id = "penBar";
+penBar.hidden = true;
+penBar.setAttribute("role", "group");
+penBar.setAttribute("aria-label", "登録したペン");
+$("tools").after(penBar);
+let penSet = [], penBarOpen = false;
+const optionOf = (select, value) => [...select.options].some((o) => o.value === value);
+try {
+  const kept = JSON.parse(localStorage.getItem(penSetKey));
+  penBarOpen = kept?.open === true;
+  if (Array.isArray(kept?.pens))
+    penSet = kept.pens.filter((p) => p && kits[p.tool] && inkColors.includes(p.color) && inkWidths.includes(p.width) &&
+      (p.tool === "marker" || optionOf(penMode, p.mode) && optionOf(inkMode, p.ink))).slice(0, mostPens);
+} catch {}
+function keepPens() {
+  try { localStorage.setItem(penSetKey, JSON.stringify({ open: penBarOpen, pens: penSet })); } catch {}
+}
+const currentPen = () => ({ tool: kit, color: kits[kit].color, width: kits[kit].width,
+  ...(kit === "marker" ? { straight: !!kits.marker.straight } : { mode: penMode.value, ink: inkMode.value }) });
+const samePen = (a, b) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
+function togglePenBar() {
+  if (ready) finish();
+  penBarOpen = !penBarOpen;
+  keepPens();
+  showPens();
+}
+function usePen(p) {
+  Object.assign(kits[p.tool], { color: p.color, width: p.width });
+  if (p.tool === "marker") {
+    if (p.straight) kits.marker.straight = true;
+    else delete kits.marker.straight;
+  } else {
+    penMode.value = p.mode;
+    rememberMode();
+    inkMode.value = p.ink;
+  }
+  try { localStorage.setItem(kitKey, JSON.stringify(kits)); } catch {}
+  choose(p.tool);
+}
+function showPens() {
+  penBar.hidden = !penBarOpen;
+  if (!penBarOpen) return;
+  const now = currentPen(), writing = !!kits[tool], at = penSet.findIndex((p) => samePen(p, now));
+  penBar.replaceChildren(...penSet.map((p, i) => {
+    const b = document.createElement("button"), mark = document.createElement("span");
+    const size = (p.width * 0.15 * (p.tool === "marker" ? 9 : 1)).toFixed(2) + " mm";
+    const name = [p.tool === "marker" ? "蛍光ペン" : "ペン", ["黒", "青", "赤", "緑", "黄"][inkColors.indexOf(p.color)], size,
+      ...(p.tool === "marker" ? p.straight ? ["まっすぐ"] : [] : [penMode.options[[...penMode.options].findIndex((o) => o.value === p.mode)].text,
+        inkMode.options[[...inkMode.options].findIndex((o) => o.value === p.ink)].text])].join("・");
+    b.title = name;
+    b.setAttribute("aria-label", name);
+    b.setAttribute("aria-pressed", String(writing && i === at));
+    mark.style.background = p.color;
+    mark.style.height = Math.max(2, Math.min(18, p.width * (p.tool === "marker" ? 1.6 : 0.9))) + "px";
+    if (p.tool === "marker") mark.style.opacity = 0.5;
+    b.append(mark, size);
+    b.onclick = () => usePen(p);
+    return b;
+  }));
+  const edit = document.createElement("button");
+  edit.id = "keepPen";
+  edit.textContent = at >= 0 ? "登録を外す" : "＋ 今のペンを登録";
+  edit.disabled = !writing || at < 0 && penSet.length >= mostPens;
+  edit.onclick = () => {
+    if (at >= 0) penSet.splice(at, 1);
+    else penSet.push(now);
+    keepPens();
+    showPens();
+  };
+  penBar.append(edit, holdShape);
+}
+const showKitOnly = showKit;
+showKit = () => {
+  showKitOnly();
+  showPens();
+};
+showKit();
+function snapshotEdit(other) {
+  return {
+    pending: cutPage ? clip : null,
+    items: page.items.slice(),
+    other,
+    original: other?.items,
+  };
+}
+function checkpoint(other = null, keepCut = false, added = null) {
+  if (!keepCut && page === cutPage) cancelCut();
+  // 筆記は末尾への追記だけ。ページ全体を毎画40世代分コピーしない。
+  history.push(added ? { added, pending: cutPage ? clip : null } : snapshotEdit(other));
+  if (history.length > 40) history.shift();
+  redo = [];
+}
+// 両冊の保存完了までは画面・履歴・カット待ちを変更しない。
+async function transferSelection(source, items, placement, from, to) {
+  if (!canUseClipboard()) return;
+  const destination = book.id;
+  const returning = from === history;
+  $("editor").inert = true;
+  let result;
+  try {
+    if (!(await writer.flush()) || writer.dirty || (rest && rest.book.id === source.id && !(await settled(rest.writer)))) {
+      alert("移動先を保存できません。「未保存・再試行」で保存してからお試しください。");
+      return;
+    }
+    if (book.id !== destination || (!placement && source.destination !== book.id))
+      throw new DOMException("競合コピー", "VersionError");
+    savedState("saving");
+    result = await commitTransfer(request.result, source, book, index, items, returning);
+  } catch (error) {
+    if (!writer.dirty) savedState("saved");
+    if (error.name === "VersionError") {
+      if (placement) cancelCut();
+      alert("ノートが変更されたため、移動の操作を中止しました。一覧から開き直してください。");
+    } else {
+      alert("両方のノートを保存できないため、移動の操作を中止しました。空き容量と添付を確認してください。");
+    }
+    return;
+  } finally {
+    $("editor").inert = false;
+  }
+  Object.assign(book, result.target);
+  if (rest && rest.book !== book && rest.book.id === source.id) {
+    // 反対側で開いているノートも、保存した内容にそろえる。古い履歴からは戻さない。
+    const sheet = rest.book.pages[source.index], left = sheet.items.slice();
+    if (returning) source.slots.forEach((n, i) => left.splice(n, 0, source.lines[i]));
+    else for (const n of [...source.slots].reverse()) left.splice(n, 1);
+    sheet.items = left;
+    Object.assign(rest.book, result.source);
+    rest.visited.delete(sheet);
+    if (rest.page === sheet) Object.assign(rest, { history: [], redo: [] });
+    planVisit();
+  }
+  const inverse = { ...source, ...result.source, destination };
+  if (placement) {
+    clearCut();
+    checkpoint();
+    history.at(-1).transfer = inverse;
+  } else {
+    from.pop();
+    to.push({ ...snapshotEdit(), transfer: inverse });
+  }
+  page.items = items;
+  setGroup(placement?.shifted, placement?.path);
+  clear(preview);
+  if (placement) showEdit();
+  savedState("saved");
+  draw();
+}
+function undo(from, to) {
+  if ($("editor").inert) return;
+  finish();
+  if (!ready) return;
+  if (cutPage && from.at(-1)?.pending !== clip) {
+    if (from === history) cancelCut();
+    return;
+  }
+  if (!from.length) return;
+  const previous = from.at(-1);
+  if (previous.paper) {
+    from.pop();
+    to.push({ paper: paperSettings(), pending: previous.pending });
+    applyPaper(previous.paper);
+    return;
+  }
+  if (previous.transfer)
+    return transferSelection(previous.transfer, previous.items, null, from, to);
+  setGroup();
+  clear(preview);
+  const edit = from.pop();
+  if (edit.added) {
+    to.push(edit);
+    if (from === history) page.items.pop();
+    else page.items.push(edit.added);
+  } else {
+    to.push(snapshotEdit(edit.other));
+    page.items = edit.items;
+  }
+  if (edit.other) {
+    edit.other.items = edit.original;
+    placeColumn();
+  }
+  draw();
+  save();
+}
+button("actions", "undo-2", "取り消す", () => undo(history, redo));
+button("actions", "redo-2", "やり直す", () => undo(redo, history));
+const missedStats = document.createElement("p");
+missedStats.id = "missedStats";
+missedStats.style.cssText = "white-space:pre-line;line-height:1.6";
+$("inkStats").before(missedStats);
+const missedButton = document.createElement("button");
+missedButton.id = "missed";
+missedButton.textContent = "抜けた";
+missedButton.title = "画が抜けた時に押す（直前10秒の手とペンの順番だけを端末内に残す）";
+missedButton.style.cssText = "min-width:76px;background:#fff4ce;color:#533b0b";
+let missedTimer = 0;
+missedButton.onclick = () => {
+  if (!ready || !page) return;
+  let saved = false;
+  try {
+    window.localStorage.setItem(missKey, JSON.stringify([...readMissed(), missedTail(performance.now())].slice(-12)));
+    saved = true;
+  } catch {}
+  missedButton.textContent = saved ? "残した" : "残せない";
+  clearTimeout(missedTimer);
+  missedTimer = setTimeout(() => (missedButton.textContent = "抜けた"), 1200);
+};
+$("actions").prepend(missedButton);
+// Keep the backing stores bounded by the viewport, independent of paper zoom.
+let live = document.createElement("canvas"),
+  preview = live.getContext("2d");
+live.id = "live";
+desk.append(live);
+for (const canvas of [live, ink])
+  canvas.style.cssText = "left:0;top:0;pointer-events:none";
+function clear(c) {
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  c.clearRect(0, 0, c.canvas.width, c.canvas.height);
+}
+let pixelX = 1, pixelY = 1;
+function viewport() {
+  ink.hidden = false;
+  const w = desk.clientWidth,
+    h = desk.clientHeight;
+  const d = Math.min(devicePixelRatio || 1, 2, Math.sqrt(4500000 / (w * h)));
+  for (const canvas of [ink, live]) {
+    if (canvas.width !== Math.round(w * d)) canvas.width = Math.round(w * d);
+    if (canvas.height !== Math.round(h * d)) canvas.height = Math.round(h * d);
+  }
+  // 画面サイズの変更時に更新する。筆記ごとのレイアウト読み取りを避ける。
+  pixelX = ink.width / (w || 1);
+  pixelY = ink.height / (h || 1);
+  clear(ctx);
+}
+function begin(c) {
+  c.save();
+  c.setTransform(scale * pixelX, 0, 0, scale * pixelY, x * pixelX, y * pixelY);
+  c.beginPath();
+  c.rect(0, 0, W, H);
+  c.clip();
+}
+let paths = new WeakMap();
+let liveCache = null;
+function curves(s) {
+  if (paths.has(s)) return paths.get(s);
+  const cache=s===stroke ? liveCache : null;
+  let groups = strokePaths(s, Path2D, cache);
+  if (!s.fixed && !s.marker && (s.inkMode==="distance" || s.inkMode==="flow") && s.pts.length-(s.lead || 0)>128)
+    groups=batchPressure(groups,Path2D,cache);
+  paths.set(s, groups);
+  return groups;
+}
+function render(c, s, groups = curves(s)) {
+  c.lineJoin = c.lineCap = "round";
+  c.strokeStyle = s.c;
+  c.globalAlpha = s.marker ? 0.35 : 1;
+  for (const g of groups) {
+    c.lineWidth = g.w;
+    c.stroke(g.path);
+  }
+}
+let raf = 0;
+// ペンが止まって通知が来ない間も、0.14秒たったら線を出す。
+function paintStill() {
+  if (performance.now() - landingSeen > landingWait) landingShow = true;
+  paint();
+}
+// 書き始めと今の点だけを結ぶ。水平か垂直から3度以内なら、ちょうどにそろえる。
+function straightened(pts) {
+  if (pts.length < 2) return pts;
+  const a = pts[0], b = [...pts.at(-1)], u = Math.abs(b[0] - a[0]), v = Math.abs(b[1] - a[1]);
+  if (v < u * 0.0524) b[1] = a[1];
+  else if (u < v * 0.0524) b[0] = a[0];
+  return [a, b];
+}
+// 蛍光ペンの「まっすぐ」の間だけ、書いている間から直線で見せる。
+let ruled = false;
+function paint() {
+  if (raf && contact) contact.rect = null;
+  raf = 0;
+  clear(preview);
+  if (stroke) {
+    begin(preview);
+    // 最初の点も線の入りと同じ太さで置く。単独の点で離した時は通常幅に確定。
+    if (snapped) render(preview, snapped);
+    else if (stroke.entry && stroke.pts.length === 1)
+      render(preview, { ...stroke, w: entryTip(stroke) });
+    else if (ruled) render(preview, { ...stroke, pts: straightened(stroke.pts) });
+    else {
+      // 均一のペンは、書き始めの折れか分かるまで何も描かない。分かったら折れを除いて一度に出す。
+      // 折れごと出した線は、後から折れと分かっても縮めない。
+      let from = landingTimes ? landingView(stroke.pts, stroke.w, 1 / scale, landingTimes) : 0;
+      if (from < 0 && landingShow) from = 0;
+      if (from >= 0) landingShow = true;
+      if (from === 0) landingTimes = null;
+      if (from > 0) {
+        const shown = { ...stroke, lead: from };
+        render(preview, shown, strokePaths(shown));
+      } else if (!from) render(preview, stroke);
+      else if (!raf) raf = requestAnimationFrame(paintStill);
+    }
+    preview.restore();
+  }
+}
+async function loadImage(blob) {
+  const img = new Image(),
+    url = URL.createObjectURL(blob);
+  img.src = url;
+  try {
+    await img.decode();
+    return img;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+async function reduceImage(img, type, limit) {
+  const canvas = document.createElement("canvas");
+  const scale = limit / Math.max(img.width, img.height);
+  try {
+    canvas.width = Math.max(1, Math.round(img.width * scale));
+    canvas.height = Math.max(1, Math.round(img.height * scale));
+    const c = canvas.getContext("2d");
+    c.imageSmoothingQuality = "high";
+    c.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise((resolve) =>
+      canvas.toBlob(resolve, type, 0.9),
+    );
+    if (!blob?.size || blob.type !== type) throw Error();
+    return blob;
+  } finally {
+    canvas.width = canvas.height = 0;
+  }
+}
+
+function imageCapacity(bytes) {
+  if (bytes >= 1_000_000) return (bytes / 1_000_000).toFixed(2) + " MB";
+  if (bytes >= 1000) return Math.round(bytes / 1000) + " KB";
+  return bytes + " B";
+}
+
+function imageInfo(img, blob) {
+  return img.width + " × " + img.height + " px ・ " + imageCapacity(blob.size);
+}
+
+async function readForInsert(file, v) {
+  const dialog = $("imageChoice"),
+    size = $("imageSize"),
+    cancel = $("imageCancel");
+  let timer;
+  const stopped = new Promise((resolve) => {
+    // Avoid flashing a dialog for small images that can be inserted directly.
+    timer = setTimeout(() => {
+      if (
+        v !== version ||
+        $("editor").inert ||
+        document.querySelector("dialog[open]")
+      ) {
+        resolve(null);
+        return;
+      }
+      $("imageSource").textContent = "元画像　" + imageCapacity(file.size);
+      size.replaceChildren(new Option("画像を読み込んでいます…", ""));
+      size.disabled = $("imageAdd").disabled = true;
+      $("imageResult").textContent = "";
+      dialog.oncancel = cancel.onclick = (e) => {
+        e.preventDefault();
+        resolve(null);
+      };
+      dialog.showModal();
+    }, 150);
+  });
+  try {
+    return await Promise.race([loadImage(file), stopped]);
+  } finally {
+    clearTimeout(timer);
+    if (cancel.onclick) {
+      dialog.oncancel = cancel.onclick = null;
+      dialog.close();
+    }
+  }
+}
+
+function chooseImage(file, original) {
+  const dialog = $("imageChoice"),
+    size = $("imageSize"),
+    add = $("imageAdd"),
+    result = $("imageResult");
+  size.replaceChildren(new Option("原寸（細かい文字を残す）", "0"));
+  const longest = Math.max(original.width, original.height);
+  if (["image/jpeg", "image/png"].includes(file.type))
+    for (const n of [1920, 1280])
+      if (n < longest)
+        size.add(
+          new Option(
+            "縮小　長辺 " + n + " px" + (n === 1280 ? "（容量優先）" : ""),
+            String(n),
+          ),
+        );
+  if (size.length === 1) return { blob: file, img: original };
+  $("imageSource").textContent = "原寸　" + imageInfo(original, file);
+  result.textContent = "";
+  size.disabled = add.disabled = false;
+  return new Promise((resolve) => {
+    let choice = { blob: file, img: original };
+    function finishChoice(value) {
+      dialog.close();
+      dialog.oncancel =
+        size.onchange =
+        add.onclick =
+        $("imageCancel").onclick =
+          null;
+      resolve(value);
+    }
+    dialog.oncancel = $("imageCancel").onclick = (e) => {
+      e.preventDefault();
+      finishChoice(null);
+    };
+    const accept = () => finishChoice(choice);
+    // 縮小できない・容量が減らない時も行き止まりにせず、原寸に戻して追加できるようにする。
+    const keepOriginal = (reason) => {
+      size.value = "0";
+      choice = { blob: file, img: original };
+      result.textContent = reason + "原寸に戻しました。このまま追加できます。";
+      add.disabled = false;
+    };
+    add.onclick = accept;
+    size.onchange = async () => {
+      if (!+size.value) {
+        choice = { blob: file, img: original };
+        result.textContent = "";
+        add.disabled = false;
+        return;
+      }
+      choice = null;
+      add.disabled = size.disabled = true;
+      result.textContent = "縮小中…";
+      const current = () => dialog.open && add.onclick === accept;
+      try {
+        const blob = await reduceImage(original, file.type, +size.value);
+        if (!current()) return;
+        if (blob.size >= file.size) {
+          keepOriginal("長辺 " + size.value + " px にしても容量が減らないため、");
+          return;
+        }
+        const img = await loadImage(blob);
+        if (!current()) return;
+        choice = { blob, img };
+        result.textContent = "縮小後　" + imageInfo(img, blob);
+        add.disabled = false;
+      } catch {
+        if (current()) keepOriginal("縮小できなかったため、");
+      } finally {
+        if (current()) size.disabled = false;
+      }
+    };
+    dialog.showModal();
+  });
+}
+
+let inserting = false;
+async function insert(f) {
+  if (
+    !ready ||
+    inserting ||
+    $("editor").inert ||
+    document.querySelector("dialog[open]")
+  )
+    return;
+  inserting = true;
+  const v = version;
+  try {
+    const original = await readForInsert(f, v);
+    if (!original) return;
+    if (!original.width || !original.height) throw Error();
+    if (
+      v !== version ||
+      $("editor").inert ||
+      document.querySelector("dialog[open]")
+    )
+      return;
+    finish();
+    const choice = await chooseImage(f, original);
+    if (!choice || v !== version || $("editor").inert) return;
+    $("editor").inert = true;
+    try {
+      if (!(await writer.flush()) || writer.dirty || v !== version)
+        throw Error();
+      const { img, blob } = choice,
+        id = uid();
+      const k = Math.min((W * 0.6) / img.width, (H * 0.6) / img.height);
+      const item = {
+        id,
+        x: W * 0.2,
+        y: H * 0.2,
+        w: img.width * k,
+        h: img.height * k,
+      };
+      // Only expose the new reference after both stores commit.
+      const pages = book.pages.slice();
+      pages[index] = { ...page, items: [...page.items, item] };
+      savedState("saving");
+      const { meta, conflict } = await commitBook(
+        request.result,
+        { ...book, pages },
+        { id, blob },
+      );
+      Object.assign(book, meta);
+      checkpoint();
+      page.items = pages[index].items;
+      bitmap.set(id, img);
+      choose("pen");
+      setGroup([item]);
+      showEdit();
+      outline();
+      if (conflict) savedState("conflict");
+    } finally {
+      if (!writer.dirty) savedState("saved");
+      $("editor").inert = false;
+    }
+  } finally {
+    inserting = false;
+  }
+}
+document.onpaste = (e) => {
+  if (
+    !$("editor").hidden &&
+    e.clipboardData.files[0]?.type.startsWith("image/")
+  )
+    insert(e.clipboardData.files[0]).catch(() =>
+      alert("画像を保存できませんでした。"),
+    );
+};
+// Attachment IDs are immutable. Never hold decoded pages alive for reuse.
+const recentImages = new Map();
+let visibleImages = new Set();
+function releaseImages() {
+  visibleImages.clear();
+  if (bitmap && typeof WeakRef === "function") {
+    for (const [id, img] of bitmap) {
+      if (!img || img instanceof Promise) continue;
+      recentImages.delete(id);
+      recentImages.set(id, new WeakRef(img));
+      if (recentImages.size > 8)
+        recentImages.delete(recentImages.keys().next().value);
+    }
+  }
+  bitmap = null;
+}
+let frame = 0;
+async function draw() {
+  const token = ++frame;
+  const images = page.items.filter((s) => s.id);
+  if (!bitmap) bitmap = new Map();
+  const cache = bitmap;
+  let firstLoaded = false;
+  for (const s of images) {
+    if (!cache.has(s.id)) {
+      // Share an in-flight read across redraws while dragging or zooming.
+      cache.set(
+        s.id,
+        recentImages.get(s.id)?.deref() ??
+          db("files", s.id)
+            .then(loadImage)
+            .catch(() => null),
+      );
+    }
+    const pending = cache.get(s.id);
+    if (!(pending instanceof Promise)) continue;
+    // 開いた直後の画像待ちでも、確定した線が隠れた面に移らないようにする。
+    const initial=ink.hidden;
+    if (initial) paintPage(images);
+    const img = await pending;
+    if (frame !== token || bitmap !== cache) return;
+    cache.set(s.id, img);
+    if (!img) alert("画像を読み込めません。ほかの内容を表示します。");
+    else if (initial && !page.dots && !visibleImages.size && !delta && !cutting(s) &&
+        (images.length===1 || s!==images.at(-1))) {
+      // 下地が透明で画像がまだ無い場合、先に書いた線の裏へ最初の画像だけを置く。
+      // ドットや他の画像があれば通常の順で重ね直す。
+      begin(ctx);
+      ctx.globalAlpha=1;
+      ctx.globalCompositeOperation="destination-over";
+      paintImage(ctx,s);
+      ctx.restore();
+      if(images.length===1)return;
+      firstLoaded=true;
+    } else if (!firstLoaded && images.length > 1 && s !== images.at(-1)) {
+      firstLoaded = true;
+      paintPage(images);
+    }
+  }
+  paintPage(images);
+}
+function paintImage(c, s) {
+  const img = bitmap?.get(s.id);
+  if (img && !(img instanceof Promise)) {
+    drawPhoto(c, img, s);
+    if (c === ctx) visibleImages.add(s);
+  }
+}
+// 用紙全体の拡大画像は作らず、筆跡と同じ座標で画像の下に描く。
+function paintDots(c) {
+  const step = dotStep, radius = 1.6;
+  const first = (origin, offset) =>
+    origin + Math.max(0, Math.ceil((-offset / scale - radius - origin) / step)) * step;
+  const right = Math.min(W, (desk.clientWidth - x) / scale + radius);
+  const bottom = Math.min(H, (desk.clientHeight - y) / scale + radius);
+  const top = first(16, y);
+  c.save();
+  if (pdfBounds) {
+    c.beginPath();
+    c.rect(0, 0, W, H);
+    c.rect(...pdfBounds);
+    c.clip("evenodd");
+  }
+  dotField(c, first(23, x), top, right, bottom);
+  c.restore();
+}
+function dotField(c, left, top, right, bottom) {
+  const step = dotStep, radius = 1.6;
+  c.fillStyle = "#adb9c8";
+  c.beginPath();
+  for (let i = left; i < right; i += step)
+    for (let j = top; j < bottom; j += step) {
+      c.moveTo(i + radius, j);
+      c.arc(i, j, radius, 0, 2 * Math.PI);
+    }
+  c.fill();
+}
+function paintPage(images) {
+  visibleImages.clear();
+  viewport();
+  begin(ctx);
+  ctx.globalAlpha = 1;
+  if (page.dots) paintDots(ctx);
+  for (const s of images)
+    if (!cutting(s) && !(delta && group.members.has(s))) paintImage(ctx, s);
+  for (const s of page.items)
+    if (
+      s.pts &&
+      s !== stroke &&
+      !cutting(s) &&
+      !(delta && group.members.has(s))
+    )
+      render(ctx, s);
+  ctx.globalAlpha = 1;
+  paintMarks(ctx);
+  ctx.restore();
+  if (tool === "lasso" || group) outline();
+  else if (stroke) paint();
+}
+const fingers = new Map();
+let active = null,
+  start,
+  stroke,
+  changed = false;
+function pos(e, r = boxOf(desk)) {
+  return [e.clientX / unit - r.left, e.clientY / unit - r.top];
+}
+function point(e, rect) {
+  const [a, b] = pos(e, rect);
+  return [
+    (a - x) / scale,
+    (b - y) / scale,
+    e.pointerType === "pen" && tool === "pen"
+      ? 0.72 + 0.65 * Math.min(1, e.pressure > 0 ? e.pressure : 0.35)
+      : 1,
+  ];
+}
+// 3本以上なら、直近で動いた2本を優先。同点なら新しい接触から選ぶ。
+const recentTouch = new WeakMap();
+let movement = 0, pendingZoom = null;
+function movingPair(points, id) {
+  const ids = [...points.keys()].reverse();
+  recentTouch.set(points.get(id), ++movement);
+  if (ids.length > 2) ids.sort((a,b)=>(recentTouch.get(points.get(b))||0)-(recentTouch.get(points.get(a))||0));
+  return ids.slice(0,2);
+}
+function pinch(points, ids) {
+  const [a, b = a] = ids.map(id=>points.get(id));
+  return [
+    (a[0] + b[0]) / 2,
+    (a[1] + b[1]) / 2,
+    Math.hypot(a[0] - b[0], a[1] - b[1]),
+  ];
+}
+// iPadOS 26.1までのSafariは座標の小数を切り捨てて渡す。小数が一度でも届けば補正を弱める。
+// 0.75は架空の0.5px・0.25px刻みで、位置の誤差と曲がりの揺れがともに小さかった値。
+let whole = true;
+function gridSize(e) {
+  if (whole && !(Number.isInteger(e.clientX) && Number.isInteger(e.clientY))) whole = false;
+  return (whole && unit === 1 ? 1 : 0.6) / scale;
+}
+let tap = null;
+// 手のひらが離れた知らせは届かないことがある。残った記録のせいで、押したボタンが黙って無反応になるのを防ぐ。
+// 今まさに書いている間だけは、手のひらで押したものとして断る。
+function letGo() {
+  if (active !== null) {
+    if (snapped || performance.now() - lastSampleTime < 1000) return false;
+    finish();
+  }
+  stopHold();
+  tap = null;
+  dropSwipe();
+  stopColumn();
+  fingers.clear();
+  return true;
+}
+// 指書きオフの指、または投げ縄の始点だけを対象にし、筆記を待たせない。
+function holdForPaste(p, candidate) {
+  if (!clip || p[0] < 0 || p[0] > W || p[1] < 0 || p[1] > H) return;
+  holdTimer = setTimeout(() => {
+    holdTimer = 0;
+    if (!ready || !clip || inserting || $("editor").inert) return;
+    if (candidate) {
+      if (tap !== candidate || fingers.size !== 1) return;
+      tap = null;
+      columnDrag = null;
+      swipe = null;
+    } else {
+      if (!loop || active === null) return;
+      loop = null;
+      active = null;
+    }
+    setGroup();
+    outline();
+    showEdit(p);
+  }, 450);
+}
+function imageAt([a, b]) {
+  for (let i = page.items.length - 1; i >= 0; i--) {
+    const s = page.items[i];
+    if (!s.id || !visibleImages.has(s) || cutting(s)) continue;
+    const f = imageFrame(s);
+    if (a >= f.x && a <= f.x + f.w && b >= f.y && b <= f.y + f.h) return s;
+  }
+}
+let dragPosition;
+let kind, contact = null;
+// 対応付けは開始同士だけ。移動や長押しの時間で一画を分割しない。
+function sameStart(e) {
+  return contact && Math.abs(e.timeStamp - contact.timeStamp) <= 50 &&
+    Math.hypot(e.clientX - contact.clientX, e.clientY - contact.clientY) <= 6 * unit &&
+    (!stroke || stroke.pts.length === 1 || e.timeStamp < lastSampleTime ||
+      Math.hypot(e.clientX-contact.clientX, e.clientY-contact.clientY) <= unit);
+}
+function down(e) {
+  const touch = e.pointerType === "touch";
+  // 流れている帯は、次のページを読んでいる間でも指で止められる。
+  if (touch && !ready && pendingZoom && !$("editor").inert) {
+    dropSwipe();
+    fingers.set(e.pointerId, pos(e));
+    return;
+  }
+  const held = touch && strip && !swipe && !group && active === null && !fingers.size;
+  if (
+    $("editor").inert ||
+    (!ready && !held) ||
+    (e.pointerType === "mouse" && e.button !== 0)
+  )
+    return;
+  hideEdit();
+  if (held) {
+    tap = null;
+    fingers.set(e.pointerId, pos(e));
+    return startSwipe(e, true);
+  }
+  dropSwipe();
+  yieldSharp();
+  // ペン中の指はジェスチャーにも回さない。指の腹も40pxを超えるので、
+  // 大きな接触面を掌候補として外すのは、指で書く時だけにする。
+  if (touch && ((active !== null && kind === "pen") || (finger && Math.min(e.width, e.height) >= 40 * unit))) return;
+  if (!Number.isFinite(e.clientX + e.clientY)) return;
+  // 切り抜きの間、枠の外の指は用紙の移動と拡大だけ。ペンでは書かない。ペンで枠を動かしている間の手のひらは使わない。
+  if (cropping) {
+    tap = null;
+    if (touch && (!cropping.drag || cropping.drag.touch)) fingers.set(e.pointerId, pos(e));
+    return;
+  }
+  if (touch && (loop || delta) && kind === "touch") {
+    fingers.set(active, dragPosition);
+    finish();
+  }
+  const rect = boxOf(desk);
+  if (continuous() && active===null) {
+    stopColumn();
+    if (!touch || !fingers.size) {
+      const [u,v] = pos(e,rect);
+      const hit = columnRects().find(r=>u>=r.left && u<=r.left+r.w && v>=r.top && v<=r.top+r.h);
+      focusRow(hit);
+      if ((!touch || finger) && (!hit || hit.n!==index)) return;
+    }
+  }
+  const p = point(e, rect);
+  const manipulates =
+    group &&
+    (tool === "lasso" || touch || e.pointerType === "mouse") &&
+    (nodesMode ? nodeAt(...p)>=0 : onKnob(...p) || handleAt(...p) || inGroup(...p));
+  if (touch && (fingers.size || (!manipulates && !finger))) {
+    tap =
+      active === null && !fingers.size
+        ? { id: e.pointerId, pos: pos(e), page, image: imageAt(p) }
+        : null;
+    if (active === null) fingers.set(e.pointerId, pos(e));
+    if (tap) {
+      holdForPaste(p, tap);
+      if (continuous()) columnDrag = {id:e.pointerId,last:tap.pos,trail:[[e.timeStamp,tap.pos[1]]]};
+      else startSwipe(e);
+    }
+    return;
+  }
+  if (active !== null) {
+    if (e.pointerType !== "pen") return;
+    finish();
+  }
+  kind = e.pointerType;
+  if (kind === "pen") {
+    contact = { rect, rectTime:e.timeStamp, clientX:e.clientX, clientY:e.clientY, timeStamp:e.timeStamp,
+      pen:e.pointerId === "stylus" ? null : e.pointerId, touch:null, source:e.pointerId };
+  }
+  tap = null;
+  fingers.clear();
+  active = e.pointerId;
+  start = p;
+  const [a, b] = start;
+  changed = false;
+  if (tool === "lasso" || manipulates) {
+    dragPosition = pos(e);
+    return startLoop(a, b);
+  }
+  if (group) {
+    setGroup();
+    clear(preview);
+  }
+  // カットで非表示の線を、取り消しと同時に消してしまわない。
+  if (tool === "erase" && page === cutPage) {
+    active = null;
+    contact = null;
+    cancelCut();
+    return;
+  }
+  changed = true;
+  lastSampleTime = e.timeStamp || 0;
+  if (tool === "erase") {
+    writer.invalidate();
+    eraseFrom = null;
+    erased = false;
+    erase([start]);
+    return;
+  }
+  lastSampleTime = e.timeStamp || 0;
+  stroke = {
+    pts: [start],
+    marker: tool === "marker",
+    fixed: tool === "shape" || tool === "pen" && penMode.value !== "pressure",
+    w: tool === "marker" ? width * 9 : width,
+    c: color,
+  };
+  ruled = tool === "marker" && !!kits.marker.straight;
+  // 図形は、描いている間はペンと同じ線で見せ、止めた時に整える。
+  if (tool === "shape" && inkMode.value) {
+    stroke.inkMode = inkMode.value;
+    if (stroke.inkMode === "flow") stroke.grid = gridSize(e);
+  }
+  if (tool === "pen") {
+    counts.starts++;
+    if (penMode.value === "entry") stroke.entry = true;
+    if (inkMode.value) stroke.inkMode = inkMode.value;
+    // 曲線の補正量は、筆記時の座標の細かさに合わせる。
+    if (stroke.inkMode === "flow") stroke.grid = gridSize(e);
+  }
+  liveCache = ["steady","distance","flow"].includes(stroke.inkMode) ? {} : null;
+  landingTimes = tool === "pen" && penMode.value === "fixed" && stroke.inkMode === "flow" ? [lastSampleTime] : null;
+  landingSeen = performance.now();
+  landingShow = false;
+  checkpoint(null, false, stroke);
+  page.items.push(stroke);
+  writer.progress(page,index,true);
+  // 書き始めの返事を遅らせない。表示は同じ画面更新に間に合う。
+  if (!raf) raf = requestAnimationFrame(paint);
+}
+// 前の点から今の点までの道に触れた線を消す。通知の間が空いても、間の線を飛ばさない。
+let eraseFrom = null, erased = false;
+function nearSegment(a, b, c, d, u, v, m, n, limit) {
+  const near = (p, q, x0, y0, x1, y1) => {
+    const dx = x1 - x0, dy = y1 - y0,
+      t = Math.max(0, Math.min(1, ((p - x0) * dx + (q - y0) * dy) / (dx * dx + dy * dy || 1)));
+    return Math.hypot(p - x0 - t * dx, q - y0 - t * dy) < limit;
+  };
+  if (near(a, b, u, v, m, n) || near(c, d, u, v, m, n) || near(u, v, a, b, c, d) || near(m, n, a, b, c, d)) return true;
+  const side = (x0, y0, x1, y1, p, q) => (x1 - x0) * (q - y0) - (y1 - y0) * (p - x0);
+  return side(a, b, c, d, u, v) * side(a, b, c, d, m, n) < 0 && side(u, v, m, n, a, b) * side(u, v, m, n, c, d) < 0;
+}
+// 線から、道 trail のまわり limit の内側だけを除き、残りを別々の線にする。残す点は動かさない。
+// 線分に沿った「道の1区間までの距離」は谷が1つなので、底を探してから両側の境を絞る。
+function cutStroke(s, trail, limit) {
+  const pts = s.lead > 0 && s.lead < s.pts.length - 1 ? s.pts.slice(s.lead) : s.pts;
+  const away = (u, v, a, b) => {
+    const dx = b[0] - a[0], dy = b[1] - a[1],
+      t = Math.max(0, Math.min(1, ((u - a[0]) * dx + (v - a[1]) * dy) / (dx * dx + dy * dy || 1)));
+    return Math.hypot(u - a[0] - t * dx, v - a[1] - t * dy);
+  };
+  if (pts.length === 1) return [];
+  const between = (p, q, t) => t <= 0 ? p : t >= 1 ? q : p.map((v, i) => v + (q[i] - v) * t);
+  const pieces = [];
+  let piece = [pts[0]], touched = false;
+  const end = () => {
+    let length = 0;
+    for (let i = 1; i < piece.length; i++) length += Math.hypot(piece[i][0] - piece[i - 1][0], piece[i][1] - piece[i - 1][1]);
+    // 目に見えない切れ端は残さない。
+    if (length > s.w * 0.25) pieces.push(piece);
+    piece = [];
+  };
+  for (let i = 1; i < pts.length; i++) {
+    const p = pts[i - 1], q = pts[i], gone = [];
+    for (let j = 1; j < trail.length; j++) {
+      const a = trail[j - 1], b = trail[j];
+      if (Math.max(p[0], q[0]) < Math.min(a[0], b[0]) - limit || Math.min(p[0], q[0]) > Math.max(a[0], b[0]) + limit ||
+          Math.max(p[1], q[1]) < Math.min(a[1], b[1]) - limit || Math.min(p[1], q[1]) > Math.max(a[1], b[1]) + limit) continue;
+      const far = (t) => away(p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, a, b);
+      let low = 0, high = 1;
+      for (let n = 0; n < 40; n++) {
+        const m = (high - low) / 3;
+        if (far(low + m) <= far(high - m)) high -= m;
+        else low += m;
+      }
+      const mid = (low + high) / 2;
+      if (far(mid) >= limit) continue;
+      const edge = (out) => {
+        if (far(out) < limit) return out;
+        let inside = mid;
+        for (let n = 0; n < 30; n++) {
+          const m = (inside + out) / 2;
+          if (far(m) < limit) inside = m;
+          else out = m;
+        }
+        return out;
+      };
+      gone.push([edge(0), edge(1)]);
+    }
+    gone.sort((a, b) => a[0] - b[0]);
+    let at = 0;
+    for (const [from, to] of gone) {
+      touched = true;
+      if (from > at) {
+        if (!piece.length) piece = [between(p, q, at)];
+        piece.push(between(p, q, from));
+      }
+      if (from >= at && piece.length) end();
+      at = Math.max(at, to);
+    }
+    if (at < 1) {
+      if (!piece.length) piece = [between(p, q, at)];
+      piece.push(q);
+    }
+  }
+  if (piece.length) end();
+  if (!touched) return [s];
+  return pieces.map((list) => {
+    const next = { ...s, pts: list };
+    delete next.lead;
+    // 途中から始まる線を、書き始めのように細くしない。
+    if (list[0] !== pts[0]) delete next.entry;
+    return next;
+  });
+}
+function erase(points) {
+  const trail = eraseFrom ? [eraseFrom, ...points] : points.length > 1 ? points : [points[0], points[0]];
+  eraseFrom = points.at(-1);
+  const us = trail.map((p) => p[0]), vs = trail.map((p) => p[1]);
+  const left = Math.min(...us), right = Math.max(...us), top = Math.min(...vs), bottom = Math.max(...vs);
+  const hit = (s, limit = 12 * Number(eraseSize.value) / scale + s.w / 2) => {
+    for (let i = 0; i < s.pts.length; i++) {
+      const [u, v] = s.pts[i], [m, n] = s.pts[i - 1] || s.pts[i];
+      if (Math.max(u, m) < left - limit || Math.min(u, m) > right + limit ||
+          Math.max(v, n) < top - limit || Math.min(v, n) > bottom + limit) continue;
+      for (let j = 1; j < trail.length; j++)
+        if (nearSegment(trail[j - 1][0], trail[j - 1][1], trail[j][0], trail[j][1], u, v, m, n, limit)) return true;
+    }
+    return false;
+  };
+  // 部分消しは、標準で画面の半径8pxの円が通った所だけ。拡大するほど細かく消せる。
+  const part = (s) => {
+    const limit = 8 * Number(eraseSize.value) / scale + s.w / 2;
+    return hit(s, limit) ? cutStroke(s, trail, limit) : [s];
+  };
+  const items = erasePart ? page.items.flatMap((s) => s.id ? [s] : part(s)) : page.items.filter((s) => s.id || !hit(s));
+  if (items.length === page.items.length && items.every((s, i) => s === page.items[i])) return;
+  // 何も消さない接触では、取り消しの回数とやり直しを変えない。
+  if (!erased) checkpoint();
+  erased = true;
+  page.items = items;
+  draw();
+}
+// 開始だけ届かなかったときの補助。iPadのSafariは、開始を渡していない接触が動くと、
+// 直前に pointerover を buttons 1 で送る。まだ開始を見ていない接触の時だけ、
+// 最初の実測点から書く。浮いているペンの over は buttons 0 なので始めない。
+let penEntry=null, seenPen=null;
+function forgetEntry(){ penEntry=null; }
+// 道具の上などで始まった接触と、書き終えた接触の続きは、新しい画にしない。
+window.addEventListener("pointerdown",e=>{
+  // 手は用紙の外に着いた時も数える。ペンは用紙の上だけ。ボタンを押した指は除く。
+  if(e.pointerType==="touch" ? !missedButton.contains(e.target) : e.pointerType==="pen" && e.target.closest?.(".desk"))
+    noteContact(e.pointerType==="pen" ? "ペン" : "手","着",e.pointerId,e.timeStamp);
+  // 指の接触がペンの over と最初の move の間に入っても、復帰の手掛かりを残す。
+  if(e.pointerType==="pen"){ forgetEntry(); seenPen=e.pointerId; }
+},true);
+// まとめて届いた移動の代表座標は末端なので、開始判定には最初の接触点を使う。
+// ホバーや別ペン、開始前の点は筆跡に含めない。
+function resumePen(e,batch){
+  const entry=penEntry;
+  forgetEntry();
+  if(tool!=="pen" || e.buttons!==1 || !desk.contains(e.target) || $("editor").inert || !ready)return;
+  // Touchの開始だけ届いた画には、近いPointerの移動をつなぐ。
+  const stylus=active==="stylus" && stroke && contact?.pen===null && contact.touch!==null;
+  if(!stylus && (entry?.id!==e.pointerId || entry.version!==version))return;
+  if(stylus && (e.timeStamp<lastSampleTime || e.timeStamp-lastSampleTime>80))return;
+  const first=batch?.length ? batch.find(p=>p.pointerType==="pen" && p.pointerId===e.pointerId &&
+    (!stylus || p.timeStamp>=lastSampleTime) && p.timeStamp<=e.timeStamp && p.buttons===1) : e;
+  if(!first)return;
+  if(stylus && !(Math.hypot(first.clientX-(contact.lastX ?? contact.clientX),
+      first.clientY-(contact.lastY ?? contact.clientY))<=24*unit))return;
+  const [u,v]=point(first);
+  if(!(u>=0 && u<=W && v>=0 && v<=H))return;
+  seenPen=e.pointerId;
+  if(stylus)contact.pen=active=e.pointerId;
+  else { down(first); if (stroke) counts.recovered++; }
+  return first;
+}
+function move(e) {
+  let samples,first;
+  if(e.pointerType==="pen" && e.type==="pointermove" &&
+      (penEntry || (active==="stylus" && contact?.pen===null))){
+    samples=e.getCoalescedEvents?.();
+    first=resumePen(e,samples);
+  }
+  if (fingers.has(e.pointerId)) {
+    if (tap) {
+      const [u, v] = pos(e);
+      if (Math.hypot(u - tap.pos[0], v - tap.pos[1]) < 6) return;
+      tap = null;
+    }
+    if (columnDrag?.id===e.pointerId && fingers.size===1) {
+      const here = pos(e), {last,trail} = columnDrag;
+      columnDrag.last = here;
+      trail.push([e.timeStamp,here[1]]);
+      while (trail.length>2 && e.timeStamp-trail[0][0]>90) trail.shift();
+      fingers.set(e.pointerId,here);
+      scrollColumn(here[0]-last[0],here[1]-last[1]);
+      return;
+    }
+    if (swipe?.id === e.pointerId && moveSwipe(e)) return;
+    const ids = movingPair(fingers, e.pointerId);
+    const [a, b, d] = pinch(fingers, ids);
+    const next = pos(e);
+    recentTouch.set(next, movement);
+    fingers.set(e.pointerId, next);
+    const [u, v, l] = pinch(fingers, ids);
+    if (!ready) {
+      if (d && pendingZoom) {
+        const z = pendingZoom, old = z.scale;
+        z.scale = Math.min(6, Math.max(1, old*l/d));
+        z.x = u-(a-z.x)*z.scale/old;
+        z.y = v-(b-z.y)*z.scale/old;
+      }
+      return;
+    }
+    const old = zoom;
+    if (d) zoom = Math.min(6, Math.max(1, (zoom * l) / d));
+    x = u - ((a - x) * zoom) / old;
+    y = v - ((b - y) * zoom) / old;
+    layout();
+    return;
+  }
+  if (active !== e.pointerId &&
+      !(stroke && e.pointerId === "stylus" && contact?.touch != null)) return;
+  if (
+    e.pointerType === "pen" &&
+    e.buttons === 0 &&
+    !e.pressure &&
+    e.type === "pointermove"
+  )
+    return;
+  if (loop || delta) {
+    const p = point(e);
+    dragPosition = pos(e);
+    if (loop) {
+      if (
+        holdTimer &&
+        Math.hypot(p[0] - start[0], p[1] - start[1]) * scale >= 6
+      )
+        stopHold();
+      const last = loop.at(-1);
+      if (Math.hypot(last[0] - p[0], last[1] - p[1]) * scale < 2) return;
+      if (rectangle.checked) loop[1] = p;
+      else loop.push(p);
+    } else if (nodeDrag) nodeDrag.pts = movedNodes(p) || group.lines[0].pts;
+    else if (spin) spinTo(p);
+    else delta = transformAt(p);
+    // 座標は全て受け取り、枠の再描画だけを画面の更新に合わせる。
+    if (!outlineFrame) outlineFrame = requestAnimationFrame(outline);
+    return;
+  }
+  if (tool === "erase") {
+    lastSampleTime = e.timeStamp;
+    const batch = e.getCoalescedEvents?.().filter((s) => s.pointerId === e.pointerId);
+    return erase((batch?.length ? batch : [e]).map((s) => point(s)));
+  }
+  if (!stroke) return;
+  if (snapped) {
+    resizeSnap(point(e));
+    return;
+  }
+  // The dispatched event summarizes the same samples and can be rounded.
+  const n = stroke.pts.length;
+  const batch = samples ?? e.getCoalescedEvents?.();
+  const rect = sampleRect(e);
+  if (batch?.length) {
+    for(let i=first ? batch.indexOf(first) : 0;i<batch.length;i++){
+      const sample=batch[i];
+      if(first && (sample.pointerId!==e.pointerId || sample.pointerType!=="pen" ||
+          sample.buttons!==1 || sample.timeStamp>e.timeStamp))continue;
+      append(sample,false,rect);
+    }
+  } else append(e, false, rect);
+  if (stroke.pts.length !== n) {
+    if (tool === "shape" || (tool === "pen" && holdShape.getAttribute("aria-pressed") === "true"))
+      watchShape(stroke);
+    writer.progress(page,index);
+    if (!raf) raf = requestAnimationFrame(paint);
+  }
+}
+// 同じ画面更新内のペン入力に限り、位置を共有する。長押しや時刻逆転では再取得。
+function sampleRect(e) {
+  if (!contact || !e.timeStamp) return boxOf(desk);
+  if (!contact.rect || e.timeStamp<contact.rectTime || e.timeStamp-contact.rectTime>=16) {
+    contact.rect = boxOf(desk);
+    contact.rectTime = e.timeStamp;
+  }
+  return contact.rect;
+}
+let lastSampleTime = 0;
+// 往復では同じ場所を逆方向にも通る。保留点→今回の点に沿って
+// 既に進んだ区間があれば、遅れて届いた往路とも解釈できる。
+// 同じ場所を三度通ると、直近の復路に加えその前の往路も照合する必要がある。
+// 探索は異なる系列の時だけ。通常の一系列では履歴を走査しない。
+const reverseLimit=96;
+function followsEarlierPass(pts, from, to, start, radius) {
+  let walked=0, ahead=-Infinity;
+  const limit=1.5*Math.hypot(to[0]-from[0],to[1]-from[1])+radius;
+  for (let i=start; i>=Math.max(1,pts.length-2*reverseLimit); i--) {
+    const a=pts[i-1], b=pts[i], dx=b[0]-a[0], dy=b[1]-a[1];
+    const length2=dx*dx+dy*dy;
+    if (!length2) continue;
+    const near = p => {
+      const x=p[0]-a[0], y=p[1]-a[1];
+      const t=Math.max(0,Math.min(1,(x*dx+y*dy)/length2));
+      return (x-t*dx)**2+(y-t*dy)**2<radius*radius ? t : -1;
+    };
+    const t=near(from), u=near(to);
+    const length=Math.sqrt(length2);
+    if (u>=0) ahead=walked+(1-u)*length;
+    const delta=walked+(1-t)*length-ahead;
+    if (t>=0 && delta>0 && delta<=limit) return true;
+    walked+=length;
+  }
+  return false;
+}
+function append(e, end = false, rect) {
+  if (e.timeStamp && e.timeStamp < lastSampleTime) return;
+  const q = point(e, rect),
+    last = stroke.pts.at(-1);
+  if (!Number.isFinite(q[0] + q[1])) return;
+  const gap = Math.hypot(q[0] - last[0], q[1] - last[1]) * scale;
+  const pending = contact?.reverse;
+  // 別系列が同じ末端に静止した時は、戻った区間も最初の到着時刻も保つ。
+  // 再通知だけで終了を受け付ける時間を延ばさない。
+  if (!end && pending && pending.id===e.pointerId && e.timeStamp>=pending.time &&
+      Math.hypot(q[0]-pending.point[0],q[1]-pending.point[1])*scale<.12) return;
+  if (contact) contact.reverse = null;
+  if (gap < (end ? 0.001 : 0.12))
+    return;
+  if (contact && contact.source !== e.pointerId) {
+    // 別系統が少し遅れて同じ区間を別の刻みで送る。長い一画でも照合量は一定。
+    // 片側が止まってからの折り返しは残す。
+    const pts = stroke.pts;
+    const radius = 0.65 / scale;
+    let back = 0;
+    const continuation = pending && pending.id===e.pointerId && e.timeStamp>=pending.time;
+    // 同じ系列の同じ末端で離した場合。移動と終了が同時刻なら、
+    // 重なりを3点以上たどり、その間に時刻も進んだ場合だけ採用する。
+    // 遅れた終了点だけが先端に飛んで直線を作るのも防ぐ。
+    if (end && continuation && pending.repeat &&
+        Math.hypot(q[0]-pending.point[0],q[1]-pending.point[1])<radius) {
+      const elapsed = e.timeStamp - pending.time;
+      if (elapsed <= 40 && (elapsed > 0 ||
+          (pending.repeat.length >= 2 && pending.time > pending.firstTime))) {
+        pts.push(...pending.repeat, pending.point);
+        lastSampleTime = e.timeStamp;
+        paths.delete(stroke);
+      }
+      return;
+    }
+    if (e.timeStamp - lastSampleTime <= 40) {
+      for (let i = pts.length - 1; i >= Math.max(1, pts.length - reverseLimit); i--) {
+        const a = pts[i-1], b = pts[i];
+        const dx = b[0]-a[0], dy = b[1]-a[1];
+        const u = q[0]-a[0], v = q[1]-a[1];
+        const t = (u*dx+v*dy)/(dx*dx+dy*dy);
+
+        const f = Math.max(0, Math.min(1,t));
+        const length = Math.sqrt(dx*dx+dy*dy)*scale;
+        if (!(i === pts.length-1 && t > 1) && (u-f*dx)**2 + (v-f*dy)**2 < radius*radius) {
+          // 一点だけでは遅延と区別できない。別系列が続けて線を逆に
+          // たどった時だけ、保留していた最初の戻りも同じ画に含める。
+          back += (1-f)*length;
+          let repeat;
+          // 保留点の線分から隣の線分へ戻り、角の前後に実測点がある。
+          // 先端から保留点までの経路が直線距離より大幅に長いと、
+          // 回り込んだ後の対辺の再通知でも斜めに結んでしまう。
+          const acrossCorner=continuation && pending.segment===i+1 &&
+            pending.back<=1.5*pending.gap+.65 && f>0 && f<1 &&
+            pending.fraction<.5 && gap>.65;
+          if (continuation &&
+              back > pending.back + 0.65 &&
+              // 交差する古い枝に飛ぶと線に沿った距離だけが急増する。
+              (acrossCorner || back - pending.back <= 0.65 + 1.5*scale*Math.hypot(q[0]-pending.point[0],q[1]-pending.point[1])) &&
+              // 頂点を経由すると、先端からの直線距離が増えない場合もある。
+              (acrossCorner || (pending.vertex && i===pending.vertex) ||
+               (gap > pending.gap + 0.65 &&
+                (q[0]-pending.point[0])*(pending.point[0]-last[0]) +
+                (q[1]-pending.point[1])*(pending.point[1]-last[1]) > 0))) {
+            if (!followsEarlierPass(pts,pending.point,q,i,radius)) {
+              if (pending.repeat) pts.push(...pending.repeat);
+              pts.push(pending.point);
+              break;
+            }
+            // 往路の再通知と三度目の通過は重なる間は判別不能。
+            // 元の系列が再開すれば破棄し、先へ抜けた時だけ採用する。
+            repeat=pending.repeat || [];
+            if (repeat.length<reverseLimit) repeat.push(pending.point);
+          }
+          if (!end && back > 0.65 && e.timeStamp >= lastSampleTime)
+            contact.reverse = {id:e.pointerId, time:e.timeStamp, point:q, gap, back, repeat, segment:i, fraction:f,
+              firstTime:repeat ? pending.firstTime : e.timeStamp,
+              vertex:u*u+v*v<radius*radius ? i-1 : 0};
+          return;
+        }
+        back += length;
+      }
+    }
+    if (continuation && pending.repeat && pts.at(-1)===last && e.timeStamp-pending.time<=40) {
+      const p=pending.point, a=pending.repeat.at(-1);
+      const dx=p[0]-a[0], dy=p[1]-a[1], u=q[0]-p[0], v=q[1]-p[1];
+      if (u*dx+v*dy > .8*Math.hypot(u,v)*Math.hypot(dx,dy) && gap>pending.gap+.65)
+        pts.push(...pending.repeat,p);
+    }
+  }
+  if (end) {
+    // Suppress a tiny backwards snap when pointerup has rounded coordinates.
+    const prev = stroke.pts.at(-2);
+    if (
+      prev &&
+      gap < 0.65 &&
+      (last[0] - prev[0]) * (q[0] - last[0]) +
+        (last[1] - prev[1]) * (q[1] - last[1]) <
+        0
+    )
+      return;
+    q[2] = stroke.pts.at(-1)[2];
+  }
+  if (contact) {
+    contact.source = e.pointerId;
+    contact.lastX = e.clientX;
+    contact.lastY = e.clientY;
+  }
+  if (e.timeStamp) lastSampleTime = e.timeStamp;
+  if (whole && stroke.grid) {
+    const grid = gridSize(e);
+    if (grid !== stroke.grid) {
+      stroke.grid = grid;
+      liveCache = {};
+    }
+  }
+  paths.delete(stroke);
+  stroke.pts.push(q);
+  trimLanding(e.timeStamp);
+}
+// 均一のペンで、書き始めの160点・1秒までだけ折れを探す。元の点は残し、描く時だけ外す。
+let landingTimes = null, landingSeen = 0, landingShow = false;
+function trimLanding(time) {
+  if (!landingTimes) return;
+  const pts = stroke.pts;
+  landingTimes[pts.length - 1] = time;
+  const lead = landing(pts, stroke.w, 1 / scale, landingTimes);
+  if (lead) {
+    stroke.lead = lead;
+    liveCache = {};
+  }
+  if (lead || pts.length > 160 || time - landingTimes[0] > 1000) landingTimes = null;
+}
+// 図形の道具で描いた一画を、見分けられた時だけ整えた形に替える。取り消すと、まず描いたままの線に戻る。
+let shapeTimer, shapeAnchor, snapped, originalSnap;
+function watchShape(line) {
+  const last = line.pts.at(-1);
+  if (shapeAnchor && Math.hypot(last[0]-shapeAnchor[0], last[1]-shapeAnchor[1])*scale < 4) return;
+  clearTimeout(shapeTimer);
+  shapeAnchor = last;
+  shapeTimer = setTimeout(() => {
+    if (line !== stroke || active === null) return;
+    const shape = tidyShape(line.pts, line.w, 1 / scale);
+    if (!shape) return;
+    originalSnap = shape;
+    snapped = { pts: shape.pts, marker: false, fixed: true, w: line.w, c: line.c };
+    if (!raf) raf = requestAnimationFrame(paint);
+  }, 500);
+}
+// 直線は終点、それ以外は中心を保って大きさを変える。元の手描きは取消用に保持。
+function resizeSnap(p) {
+  const {kind, pts} = originalSnap;
+  if (Math.hypot(p[0]-shapeAnchor[0],p[1]-shapeAnchor[1])*scale < 4) snapped.pts = pts;
+  else if (kind === "line") snapped.pts = straightened([pts[0], [p[0],p[1],1]]);
+  else {
+    const [u,v] = [0,1].map(j => pts.reduce((sum,q) => sum+q[j],0)/pts.length);
+    const ratio = Math.max(.1, Math.min(6, Math.hypot(p[0]-u,p[1]-v) / Math.max(1,Math.hypot(shapeAnchor[0]-u,shapeAnchor[1]-v))));
+    snapped.pts = pts.map(([a,b])=>[u+(a-u)*ratio,v+(b-v)*ratio,1]);
+  }
+  if (!raf) raf = requestAnimationFrame(paint);
+}
+function tidy(drawn, found) {
+  if (!found || page.items.at(-1) !== drawn) return;
+  checkpoint();
+  page.items = [...page.items.slice(0, -1), { pts: found.pts, marker: false, fixed: true, w: drawn.w, c: drawn.c }];
+  draw();
+  save();
+}
+function finish(e) {
+  if (active === null) return;
+  stopHold();
+  active = null;
+  lifted = performance.now();
+  if (loop || delta) { contact = null; return endLoop(e); }
+  if (stroke) {
+    clearTimeout(shapeTimer);
+    const shape = snapped;
+    shapeAnchor = snapped = originalSnap = null;
+    if (e && !shape) append(e, true, sampleRect(e));
+    cancelAnimationFrame(raf);
+    raf = 0;
+    const done = stroke;
+    if (ruled) {
+      done.pts = straightened(done.pts);
+      paths.delete(done);
+    }
+    if (!done.marker) {
+      counts.finishes++;
+      if (done.pts.length === 1) counts.dots++;
+    }
+    // 最終点が追加された場合も、確定済みの区間は再利用する。
+    const groups = curves(done);
+    liveCache = null;
+    stroke = null;
+    clear(preview);
+    begin(ctx);
+    render(ctx, done, groups);
+    ctx.restore();
+    if (changed) writer.lift(page,index);
+    if (e && shape) tidy(done, shape);
+  } else if (changed) writer.edit(300);
+  contact = null;
+  changed = false;
+  // 何も消していない時と、途中で中断した時は、消しゴムのまま。
+  if (e && tool === "erase" && erased && autoReturn) {
+    erased = false;
+    choose(beforeErase);
+  }
+}
+// Window listeners also receive events when WebKit releases capture early.
+function release(e) {
+  if ((e.type === "pointerup" || e.type === "pointercancel") && (e.pointerType === "touch" ? landedHands.has(e.pointerId) : e.pointerType === "pen" && desk.contains(e.target)))
+    noteContact(e.pointerType === "pen" ? "ペン" : "手", e.type === "pointerup" ? "離" : "消", e.pointerId, e.timeStamp);
+  if(e.pointerType==="pen"){
+    forgetEntry();
+    if(e.type==="pointerup"){
+      if(e.pointerId===seenPen)seenPen=null;
+      else counts.lostPointer++;
+    }
+  }
+  if (fingers.delete(e.pointerId)) {
+    stopHold();
+    if (columnDrag?.id===e.pointerId) {
+      if (tap) columnDrag = null;
+      else endColumn(e);
+    }
+    if (swipe?.id === e.pointerId) endSwipe(e);
+    if (continuous() && !fingers.size && !glide && !columnDrag) placeColumn();
+    if (e.type === "pointercancel") hideEdit();
+    const candidate = tap;
+    tap = null;
+    if (
+      candidate?.id === e.pointerId &&
+      e.type === "pointerup" &&
+      ready &&
+      page === candidate.page &&
+      !$("editor").inert
+    ) {
+      const [u, v] = pos(e);
+      if (Math.hypot(u - candidate.pos[0], v - candidate.pos[1]) < 6) {
+        const at = point(e);
+        const hit = candidate.image;
+        if (hit !== imageAt(at)) return;
+        const mark = markAt(at);
+        if (mark) return void follow(mark.link);
+        region = null;
+        if (!hit) followPDF(at);
+        // ロック中は選択枠を作らず、解除だけをタップ位置に出す。
+        if (hit?.locked) {
+          setGroup();
+          showUnlock(hit, at);
+        } else {
+          setGroup(hit ? [hit] : []);
+          showEdit();
+        }
+        outline();
+      }
+    }
+    return;
+  }
+  if (active === "stylus" && e.pointerId === contact?.pen && e.type === "pointerup" && tool === "lasso") return finish(e);
+  if (active !== e.pointerId || (contact && e.timeStamp < contact.timeStamp)) return;
+  if (contact && stroke && e.timeStamp < lastSampleTime) return;
+  if (e.type === "pointercancel" && contact?.touch != null) {
+    contact.reverse = null;
+    active = "stylus";
+    return;
+  }
+  finish(e.type === "pointerup" ? e : null);
+}
+// 書き始めが届いたペンのTouchの番号。終わりだけ届いた画を数えるために使う。
+const penTouches = new Set();
+// Safari may deliver Pencil samples only in TouchEvents. Never record both streams.
+function touches(e) {
+  if (e.cancelable && e.type === "touchstart") e.preventDefault();
+  if (e.currentTarget !== desk) return;
+  for (const t of e.changedTouches) {
+    if (e.type === "touchstart") {
+      if (t.touchType === "stylus") {
+        forgetEntry();
+        counts.stylus++;
+        const wait = performance.now() - e.timeStamp;
+        if (wait > 0 && wait < 5000) {
+          counts.wait = Math.max(counts.wait, wait);
+          if (wait >= 40) counts.late++;
+        }
+        if (e.touches?.length > e.changedTouches.length) counts.withHand++;
+      }
+      else counts.direct++;
+    }
+    if (e.type === "touchcancel") { counts.cancel++; if (t.touchType === "stylus") counts.penCancel++; }
+    if (t.touchType !== "stylus") continue;
+    if (e.type === "touchstart") { penTouches.add(t.identifier); noteContact("T", "着", t.identifier, e.timeStamp); }
+    else if (e.type !== "touchmove" && !penTouches.delete(t.identifier) && e.type === "touchend") counts.lostTouch++;
+    const sample = {
+      pointerType: "pen",
+      pointerId: "stylus",
+      clientX: t.clientX,
+      clientY: t.clientY,
+      pressure: t.force,
+      timeStamp: e.timeStamp,
+    };
+    if (contact && e.timeStamp < contact.timeStamp && !(e.type === "touchstart" && sameStart(sample))) continue;
+    if (e.type === "touchstart") {
+      if (active !== "stylus" && contact?.touch === null && sameStart(sample)) {
+        contact.touch = t.identifier;
+      } else {
+        down(sample);
+        if (active === "stylus" && contact) contact.touch = t.identifier;
+      }
+      continue;
+    }
+    // Touch開始が欠けた時は直前のペン位置と時刻を使う。キャンセル済みの系列は拾い直さない。
+    if (e.type === "touchmove" && contact?.touch === null && stroke &&
+        tool === "pen" && !contact.cancelledTouch &&
+        e.timeStamp >= lastSampleTime && e.timeStamp - lastSampleTime <= 80 &&
+        Math.hypot(t.clientX-(contact.lastX ?? contact.clientX),
+          t.clientY-(contact.lastY ?? contact.clientY)) <= 24 * unit)
+      contact.touch = t.identifier;
+    if (!contact || contact.touch !== t.identifier) continue;
+    if (stroke && e.timeStamp < lastSampleTime) continue;
+    if (e.type === "touchmove") {
+      if (!stroke && tool === "lasso") active = "stylus";
+      move(sample);
+    } else if (e.type === "touchcancel" && active === contact.pen) {
+      contact.touch = null;
+      contact.cancelledTouch = true;
+      contact.reverse = null;
+    } else finish(e.type === "touchend" ? sample : null);
+  }
+}
+// 書き始めだけは、Safariの操作（移動・拡大・選択）を止める登録にする。
+// 第8版で書き始めも返事のいらない登録にすると、iPad9で抜けが大幅に増えた。戻さない。
+// 動きと終わりは、返事のいらない登録（passive）にする。返事を待つ「動き」が画面の処理中に
+// まとめられると、古いSafariは返事をなくし、約1秒触れずにいるまで次の接触を一切渡さなくなる（WebKit 306598）。
+// 面が2つでも登録と処理は同じ。使っていない側に届いた分は、操作だけ止めて捨てる。
+function wireDesk(el) {
+  el.addEventListener("touchstart", touches, { passive: false });
+  for (const event of ["touchmove", "touchend", "touchcancel"]) el.addEventListener(event, touches, { passive: true });
+  el.addEventListener("pointerover",e=>{
+    if(e.pointerType!=="pen")return;
+    penEntry=null;
+    if(e.buttons!==1 || e.pointerId===seenPen)return;
+    if(ready && tool==="pen" && !$("editor").inert)penEntry={id:e.pointerId,version};
+    else seenPen=e.pointerId;
+  });
+  el.addEventListener("pointerout",e=>{
+    if(e.pointerType==="pen")forgetEntry();
+  },{passive:true});
+  el.onpointerdown = (e) => {
+    if (el !== desk) return void (e.cancelable && e.preventDefault());
+    if (e.pointerType === "pen") { counts.pen++; if (tool !== "pen") counts.otherTool++; }
+    else if (e.pointerType === "touch") counts.touch++;
+    else counts.other++;
+    if (e.cancelable) e.preventDefault();
+    try {
+      el.setPointerCapture(e.pointerId);
+    } catch {}
+    if (e.pointerType === "pen" && active === "stylus" &&
+        contact?.pen === null && sameStart(e)) {
+      contact.pen = active = e.pointerId;
+      return;
+    }
+    down(e);
+  };
+  el.onlostpointercapture = (e) => {
+    if (!e.buttons && e.pointerType !== "pen") release(e);
+  };
+  el.addEventListener("pointercancel", e => { counts.cancel++; if (e.pointerType === "pen") counts.penCancel++; });
+  el.oncontextmenu = (e) => e.preventDefault();
+}
+wireDesk(desk);
+for (const [event, handler] of [["pointermove", move], ["pointerup", release], ["pointercancel", release]])
+  window.addEventListener(event, handler, { passive: true });
+function resetInput() {
+  forgetEntry();
+  hideEdit();
+  tap = null;
+  dropSwipe();
+  stopColumn();
+  fingers.clear();
+  finish();
+  if (writer?.dirty) writer.flush();
+  if (rest?.writer.dirty) rest.writer.flush();
+}
+window.addEventListener("blur", resetInput);
+window.addEventListener("pagehide", resetInput);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    resetInput();
+    // 裏にいる間は、用意した絵を抱えない。戻ったら用意し直す。
+    stopAhead();
+    dropPictures();
+    dropSmalls();
+  } else planAhead();
+});
+const readFile = (id) => db("files", id);
+function exportOptions() {
+  return {
+    preview: true,
+    openPDF: pdf,
+    progress(i, count, n, total) {
+      notice.textContent = `${i} / ${count} 冊目　${n} / ${total} ページを準備中…`;
+    },
+  };
+}
+const filename = (title) =>
+  title.replace(/[\\/:*?"<>|]/g, "_").trim() || "Note";
+async function exportCurrent(asPDF) {
+  finish();
+  busy("編集中のノートをまとめています…");
+  try {
+    const snapshot = structuredClone(book);
+    const options = { ...exportOptions(), current: doc };
+    const name = filename(snapshot.title);
+    if (asPDF) {
+      const { portablePDF } = await import("./portable.js?v=ink36");
+      const file = await portablePDF(snapshot, readFile, {
+        ...options,
+        onPage: (n, total) => options.progress(1, 1, n, total),
+      });
+      await savePDF(file, name + ".pdf");
+    } else {
+      // 自動保存を待てない場合にも、直前の保存版との誤照合を防ぐ。
+      const unsaved = writer.dirty;
+      if (unsaved) {
+        snapshot.revision = uid();
+        snapshot.time = Date.now();
+      }
+      const { packOne } = await backup();
+      const { file, noPreview, noTrash } = await packOne(snapshot, readFile, options);
+      offerBackup(file, name + ".zip", "1冊のZIPをダウンロード");
+      notice.textContent =
+        (unsaved
+          ? "書き出し開始時に端末への保存が完了していなかったため、編集中の内容を別の版として収録しました。端末の保存状態も確認してください。\n"
+          : "") +
+        (noTrash.length ? "ゴミ箱のページは収録できませんでした。\n" : "") +
+        (noPreview.length
+          ? "閲覧用PDFとSVGは作れませんでした。編集データと添付を保存します。"
+          : "閲覧用PDF、筆跡のSVG、編集データと添付を含みます。") +
+        "暗号化されていないので保存先にご注意ください。";
+    }
+  } catch {
+    notice.textContent =
+      "書き出せませんでした。ノートを閉じずに空き容量と添付ファイルを確認してください。";
+  } finally {
+    $("closeNotice").disabled = false;
+  }
+}
+// 「2-4・7」のように、続いた番号をまとめる。
+function pageRanges(list) {
+  const parts = [];
+  for (const i of list) {
+    const last = parts.at(-1);
+    if (last?.[1] === i - 1) last[1] = i;
+    else parts.push([i, i]);
+  }
+  return parts.map(([a, b]) => (a === b ? a + 1 : a + 1 + "-" + (b + 1))).join("・");
+}
+// 選んだページだけを、1つのPDFか、1ページ1枚の画像にする。ほかのページの中身は渡さない。
+async function exportPages(list, images) {
+  finish();
+  busy("選んだ" + list.length + "ページをまとめています…");
+  try {
+    const snapshot = structuredClone({ ...book, pages: list.map((i) => book.pages[i]) });
+    const options = { ...exportOptions(), current: doc,
+      onPage: (n, total) => (notice.textContent = n + " / " + total + " ページを準備中…") };
+    const { portablePDF, portableImages } = await import("./portable.js?v=ink36");
+    const title = filename(snapshot.title), ranges = pageRanges(list);
+    const name = title + "（" + (ranges.length > 24 ? list.length + "ページ分" : ranges + "ページ") + "）";
+    if (!images) return await savePDF(await portablePDF(snapshot, readFile, options), name + ".pdf");
+    const blobs = await portableImages(snapshot, readFile, options);
+    const files = blobs.map((blob, i) =>
+      new File([blob], title + "_" + String(list[i] + 1).padStart(3, "0") + ".jpg", { type: "image/jpeg" }));
+    await saveFiles(files, "画像", async () => {
+      if (files.length === 1) return [files[0], files[0].name];
+      const { entry, zip } = await import("./zip.js?v=zipfix2");
+      return [zip(await Promise.all(files.map((file, i) => entry("page-" + String(list[i] + 1).padStart(3, "0") + ".jpg", file)))), name + ".zip"];
+    });
+  } catch {
+    notice.textContent = "書き出せませんでした。ノートを閉じずに空き容量と添付ファイルを確認してください。";
+  } finally {
+    $("closeNotice").disabled = false;
+  }
+}
+button("actions", "download", "編集用バックアップ", () =>
+  exportCurrent(false),
+).textContent = "ZIP";
+button("actions", "file", "PDFで書き出す", () =>
+  exportCurrent(true),
+).textContent = "PDF";
+const progress = $("progress");
+progress.oncancel = (e) => {
+  if ($("closeNotice").disabled) e.preventDefault();
+};
+const notice = $("notice");
+let exportLink = $("exportLink");
+function offerBackup(file, name, label) {
+  // Never reuse a link that pointed at an earlier backup.
+  const link = document.createElement("a");
+  link.id = "exportLink";
+  link.download = name;
+  link.href = URL.createObjectURL(file);
+  link.textContent = label;
+  exportLink.replaceWith(link);
+  exportLink = link;
+}
+function savePDF(blob, name) {
+  const file = new File([blob], name, { type: "application/pdf" });
+  return saveFiles([file], "PDF", () => [file, name]);
+}
+// 共有できない時は1つのファイルにして渡す。画像が2枚以上なら ZIP にまとめる。
+async function saveFiles(files, kind, bundle) {
+  const data = { files };
+  async function download() {
+    const [file, name] = await bundle();
+    // Avoid replacing the editor with a browser PDF viewer.
+    offerBackup(
+      file.slice(0, file.size, "application/octet-stream"),
+      name,
+      kind + "をダウンロード",
+    );
+    notice.textContent = "保存先を確認してください。";
+    exportLink.onclick = () =>
+      window.setTimeout(() => {
+        if (progress.open) progress.close();
+      }, 0);
+  }
+  let supported = false;
+  try {
+    supported = navigator.share && navigator.canShare?.(data);
+  } catch {
+    /* Browser file sharing unavailable. */
+  }
+  if (!supported) return download();
+  const share = async () => {
+    $("closeNotice").disabled = true;
+    exportLink.hidden = true;
+    try {
+      await navigator.share(data);
+      progress.close();
+    } catch (err) {
+      if (err.name === "AbortError") progress.close();
+      else await download().catch(() => {
+        notice.textContent = "書き出せませんでした。空き容量を確認してください。";
+      });
+    } finally {
+      $("closeNotice").disabled = false;
+    }
+  };
+  if (navigator.userActivation?.isActive) return share();
+  // Preparing a large PDF can outlast the gesture. Request a fresh tap.
+  const button = document.createElement("button");
+  button.id = "exportLink";
+  button.textContent = kind + "を保存";
+  button.onclick = share;
+  exportLink.replaceWith(button);
+  exportLink = button;
+  notice.textContent = kind === "PDF" ? "共有画面で「ファイルに保存」を選んでください。"
+    : "共有画面で「画像を保存」か「ファイルに保存」を選んでください。";
+}
+function busy(message) {
+  notice.textContent = message;
+  exportLink.hidden = true;
+  $("closeNotice").disabled = true;
+  progress.showModal();
+}
+$("closeNotice").onclick = () => progress.close();
+progress.onclose = () => {
+  if (!progress.open && exportLink.tagName === "BUTTON")
+    exportLink.onclick = null;
+  if (!progress.open && exportLink.hasAttribute("href")) {
+    const url = exportLink.getAttribute("href");
+    window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+    exportLink.removeAttribute("href");
+  }
+};
+$("backupAll").onclick = async () => {
+  busy("全ノートをまとめています…");
+  try {
+    const books = await db("books");
+    if (!books.length) {
+      notice.textContent = "保存するノートがありません。";
+      return;
+    }
+    const { packAvailable } = await backup();
+    const { file, count, pages, skipped, noPreview, noTrash } = await packAvailable(
+      books,
+      readFile,
+      {
+        ...exportOptions(),
+        load: (key) => db("books", key),
+      },
+    );
+    const warning = skipped.length
+      ? `全${books.length}冊のうち${skipped.length}冊は含まれません。除外したノート：${skipped.join("、")}。元のノートは残っています。前のバックアップを保管してください。\n`
+      : "";
+    if (!file) {
+      notice.textContent = "バックアップを作成できませんでした。" + warning;
+      return;
+    }
+    const partial = skipped.length > 0;
+    offerBackup(
+      file,
+      `Sora-${partial ? "PARTIAL-" : ""}${new Date().toISOString().replace(/[:.]/g, "-")}.zip`,
+      partial
+        ? `一部のみ（${count}冊）をダウンロード`
+        : "全冊のZIPをダウンロード",
+    );
+    notice.textContent =
+      warning +
+      (noTrash.length ? "ゴミ箱を収録できなかったノート：" + noTrash.join("、") + "。\n" : "") +
+      (noPreview.length
+        ? "閲覧用PDFとSVGを作れなかったノート：" +
+          noPreview.join("、") +
+          "。編集データと添付は含まれます。\n"
+        : "") +
+      `${count}冊・${pages}ページ（${(file.size / 1048576).toFixed(2)} MB）をまとめました。暗号化されていないので保存先にご注意ください。`;
+  } catch {
+    notice.textContent = "作成できませんでした。空き容量をご確認ください。";
+  } finally {
+    $("closeNotice").disabled = false;
+  }
+};
+$("restore").onclick = () =>
+  pick(".zip,application/zip", async (f) => {
+    busy("ファイルを確認しています…");
+    let data;
+    try {
+      data = await (await backup()).unpack(f);
+    } catch {
+      alert(
+        "このアプリで保存した未展開のZIPを選んでください。破損または未対応の形式です。ノートは変更していません。",
+      );
+      return;
+    } finally {
+      progress.close();
+    }
+    if (data.books.length > 1) {
+      const choices = data.books.map((b, i) => {
+        const date = b.time
+          ? new Date(b.time).toLocaleString("ja-JP")
+          : "日時不明";
+        return (
+          i +
+          1 +
+          ". " +
+          b.title.replace(/（復元コピー）$/, "") +
+          " ｜ " +
+          b.pages.length +
+          "ページ ｜ " +
+          date
+        );
+      });
+      const choice = await ask("復元するノート", [
+        "全冊（" + data.books.length + "冊）",
+        ...choices,
+      ]);
+      if (!choice) return;
+      if (choice[1]) data = (await backup()).selectCopy(data, choice[1] - 1);
+    }
+    const count = data.books.length;
+    if (
+      !confirm(
+        count +
+          "冊をコピーとして追加します。既存ノートは残ります。同じファイルを再度復元すると重複します。続けますか？",
+      )
+    )
+      return;
+    busy("復元しています…");
+    try {
+      const { restore } = await backup();
+      await restore(request.result, data);
+    } catch {
+      alert(
+        "復元できませんでした。空き容量を確認してください。既存ノートは変更していません。",
+      );
+      return;
+    } finally {
+      progress.close();
+    }
+    await library();
+    alert(count + "冊を復元しました。");
+  });
+finerInput();
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker
+    .register("./sw.js", { updateViaCache: "none" })
+    .catch(console.warn);
+  // ログイン切れや、学校のWi-Fiの確認などで、見張りが控えのアプリを開いた時だけ、一覧に案内を出す。ノートはそのまま使える。
+  navigator.serviceWorker.onmessage = ({ data }) => {
+    if (data !== "login" || $("relogin")) return;
+    const row = document.createElement("div");
+    row.id = "relogin";
+    row.className = "rescue";
+    row.setAttribute("role", "status");
+    row.innerHTML = '<span>サイトの確認が必要です。ノートはこのまま使えます。</span> <a href="./?login" style="padding:11px 4px">確認の画面を開く</a>';
+    $("libraryInfo").after(row);
+  };
+  navigator.serviceWorker.controller?.postMessage("login?");
+  if (location.search === "?login") window.history.replaceState(null, "", "./");
+}
