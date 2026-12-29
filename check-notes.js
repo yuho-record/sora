@@ -14,18 +14,20 @@ function show(db,b){
  btn.onclick=async()=>{
   btn.disabled=true
   try{
-   const {pack}=await import("./backup.js?v=ink37")
+   const {pack}=await import("./backup.js?v=ink38")
    const file=await pack([b],id=>read(db,"files",id))
    const a=document.createElement("a")
    a.href=URL.createObjectURL(file);a.download="Sora-recovery.zip";a.textContent="ファイルに保存（.zip）"
    btn.replaceWith(a)
    const msg=document.createElement("p")
-   msg.textContent="救出用ZIPには編集データと添付が入ります。Sora 1.6の「ZIP復元」で開けます。バックアップは暗号化されていません。"
+   msg.textContent="救出用ZIPには編集データと添付が入ります。Sora Notesの「ZIP復元」で開けます。バックアップは暗号化されていません。"
    row.append(msg)
   }catch{btn.textContent="バックアップに失敗しました。再試行";btn.disabled=false}
  }
  row.append(label,btn);document.getElementById('list').append(row)
 }
+// ノートを勝手に消さないよう端末に頼めているか（頼むのは app.js）。
+navigator.storage?.persisted?.().then(ok=>{document.getElementById("kept").textContent=ok?"保存の保護：あり。端末の空きが減っても、ノートは自動では消されません。":"保存の保護：なし。端末の空きが減ると、消されることがあります。一括保存で控えを残してください。"}).catch(()=>{})
 try{
  const req=indexedDB.open('sora-notes')
  let absent=false

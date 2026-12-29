@@ -1,12 +1,12 @@
-import { strokePaths, landing, landingView, landingWait, entryTip, batchPressure, pageSize, paperColors, paperTone, dotStep, cropOf, imageFrame, drawPhoto, tidyShape, denseLine } from "./ink.js?v=ink37";
+import { strokePaths, landing, landingView, landingWait, entryTip, batchPressure, pageSize, paperColors, paperTone, dotStep, cropOf, imageFrame, drawPhoto, tidyShape, denseLine } from "./ink.js?v=ink38";
 import { addRef, keepStamp,
   summaries,
   commitBook,
   commitTransfer,
   inkSaver,
   editions,
-  matchesLibrary, fileBooks } from "./storage.js?v=ink37";
-const backup = () => import("./backup.js?v=ink37");
+  matchesLibrary, fileBooks } from "./storage.js?v=ink38";
+const backup = () => import("./backup.js?v=ink38");
 const $ = (id) => document.getElementById(id);
 // 2画面の時は、使っている側の面を指す。
 let desk = $("desk"),
@@ -6755,7 +6755,7 @@ async function exportCurrent(asPDF) {
     const options = { ...exportOptions(), current: doc };
     const name = filename(snapshot.title);
     if (asPDF) {
-      const { portablePDF } = await import("./portable.js?v=ink37");
+      const { portablePDF } = await import("./portable.js?v=ink38");
       const file = await portablePDF(snapshot, readFile, {
         ...options,
         onPage: (n, total) => options.progress(1, 1, n, total),
@@ -6806,7 +6806,7 @@ async function exportPages(list, images) {
     const snapshot = structuredClone({ ...book, pages: list.map((i) => book.pages[i]) });
     const options = { ...exportOptions(), current: doc,
       onPage: (n, total) => (notice.textContent = n + " / " + total + " ページを準備中…") };
-    const { portablePDF, portableImages } = await import("./portable.js?v=ink37");
+    const { portablePDF, portableImages } = await import("./portable.js?v=ink38");
     const title = filename(snapshot.title), ranges = pageRanges(list);
     const name = title + "（" + (ranges.length > 24 ? list.length + "ページ分" : ranges + "ページ") + "）";
     if (!images) return await savePDF(await portablePDF(snapshot, readFile, options), name + ".pdf");
@@ -7024,6 +7024,8 @@ $("restore").onclick = () =>
     alert(count + "冊を復元しました。");
   });
 finerInput();
+// 端末の空きが足りなくなった時に、ノートを勝手に消さないよう頼む。断られても、今までどおり使える。
+navigator.storage?.persist?.().catch(() => {});
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker
     .register("./sw.js", { updateViaCache: "none" })
