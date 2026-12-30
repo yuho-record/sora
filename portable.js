@@ -1,4 +1,4 @@
-import { strokePaths, pageSize, paperColors, paperTone, dotStep, drawPhoto } from "./ink.js?v=ink39";
+import { strokePaths, pageSize, paperColors, paperTone, dotStep, drawPhoto } from "./ink.js?v=ink40";
 
 const num = (x) => {
   if (!Number.isFinite(x) || Math.abs(x) > 1e8) throw Error("Invalid geometry");
@@ -239,11 +239,11 @@ async function background(page, source, w, h, read, flat = false) {
 export async function portablePDF(
   book,
   read,
-  { openPDF, current, onPage, onInk } = {},
+  { openPDF, openBook, current, onPage, onInk } = {},
 ) {
   const writer = documentWriter();
   const doc = book.pdf
-    ? current || (await openPDF(await read(book.pdf)))
+    ? current || (openBook ? await openBook(book, read) : await openPDF(await read(book.pdf)))
     : null;
   try {
     for (const [i, page] of book.pages.entries()) {

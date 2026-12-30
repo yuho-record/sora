@@ -3,6 +3,8 @@ if (typeof WorkerGlobalScope !== "undefined" && globalThis instanceof WorkerGlob
   for (const name of ["fetch", "XMLHttpRequest", "WebSocket", "WebSocketStream", "WebTransport", "EventSource",
     "RTCPeerConnection", "importScripts", "Worker", "BroadcastChannel", "caches"])
     try { Object.defineProperty(globalThis, name, { value: undefined }); } catch { /* 外せない物は、通信禁止の札とService Workerが止める。 */ }
+// 最後に読んだ一覧。裏の処理では、これを見て「前の状態」を残す。
+let lastRows = [], allRead = false;
 // Keep only summaries in memory while the library is visible.
 // 途中で要らなくなったら stop.now を立てる。ノートを開くのを待たせない。
 export function summaries(database, stop) {
@@ -38,8 +40,11 @@ export function summaries(database, stop) {
       }
       item.continue();
     };
-    tx.oncomplete = () =>
-      resolve({ rows: rows.sort((a, b) => b.time - a.time), failed });
+    tx.oncomplete = () => {
+      lastRows = rows.sort((a, b) => b.time - a.time);
+      allRead = !failed;
+      resolve({ rows, failed });
+    };
     tx.onabort = () => reject(tx.error || Error("中止"));
   });
 }
@@ -63,20 +68,31 @@ export function fileBooks(database, places) {
   });
 }
 
+// ノートが使う写真とPDFの番号。more は、あとから足したPDF。
+function filesOf(b, into) {
+  if (b.pdf) into.add(b.pdf);
+  for (const m of b.more || []) into.add(m.id);
+  for (const p of [...b.pages, ...(b.trash || []).map((t) => t.page)])
+    for (const s of p.items) if (s.id) into.add(s.id);
+}
+// 写したノートを、別の1冊にする。ノートの中のリンクは写しの中を指す。
+function renewed(b, id, fresh) {
+  const own = (link) => link?.book === id ? { ...link, book: fresh } : link;
+  return { ...b, id: fresh, revision: crypto.randomUUID(), pages: b.pages.map((p) => ({ ...p,
+    ...(Array.isArray(p.refs) ? { refs: p.refs.map(own) } : {}),
+    items: p.items.map((s) => s.link ? { ...s, link: own(s.link) } : s) })) };
+}
+
 // ノートのゴミ箱。専用のフォルダ名で表し、保存の形は変えない。前の版ではふつうのフォルダに見える。
 export const bin = "ゴミ箱";
 // ゴミ箱のノートを完全に消す。list は [id, 版]。見ていた時から変わっていたら、1冊も消さない。
 // 写真とPDFは、残るノート（そのゴミ箱のページも）が1か所でも使っていれば残す。
-export function purgeBooks(database, list) {
+// spared は、ほかのノートの「前の状態」が使っている写真とPDF。
+export function purgeBooks(database, list, spared = []) {
   return new Promise((resolve, reject) => {
     const tx = database.transaction(["books", "files"], "readwrite"), store = tx.objectStore("books");
-    const gone = new Map(list), found = new Set(), drop = new Set(), keep = new Set();
+    const gone = new Map(list), found = new Set(), drop = new Set(), keep = new Set(spared);
     let unclear = false, failure;
-    const uses = (b, into) => {
-      if (b.pdf) into.add(b.pdf);
-      for (const p of [...b.pages, ...(b.trash || []).map((t) => t.page)])
-        for (const s of p.items) if (s.id) into.add(s.id);
-    };
     const cursor = store.openCursor();
     cursor.onsuccess = () => {
       const item = cursor.result;
@@ -88,8 +104,8 @@ export function purgeBooks(database, list) {
             return tx.abort();
           }
           found.add(item.primaryKey);
-          try { uses(b, drop); } catch { unclear = true; }
-        } else try { uses(b, keep); } catch { unclear = true; }
+          try { filesOf(b, drop); } catch { unclear = true; }
+        } else try { filesOf(b, keep); } catch { unclear = true; }
         return item.continue();
       }
       for (const id of found) store.delete(id);
@@ -110,10 +126,7 @@ export function copyBooks(database, ids) {
       read.onsuccess = () => {
         if (!read.result) return tx.abort();
         const { trash, stamps, ...b } = read.result, fresh = crypto.randomUUID();
-        const own = (link) => link?.book === id ? { ...link, book: fresh } : link;
-        b.pages = b.pages.map((p) => ({ ...p, ...(Array.isArray(p.refs) ? { refs: p.refs.map(own) } : {}),
-          items: p.items.map((s) => s.link ? { ...s, link: own(s.link) } : s) }));
-        store.add({ ...b, id: fresh, title: b.title + "のコピー", time: Date.now() + made.length, revision: crypto.randomUUID() }, fresh);
+        store.add({ ...renewed(b, id, fresh), title: b.title + "のコピー", time: Date.now() + made.length }, fresh);
         made.push(fresh);
       };
     }
@@ -326,6 +339,9 @@ if (typeof DedicatedWorkerGlobalScope !== "undefined" && self instanceof Dedicat
         req.onerror = () => reject(req.error);
         req.onsuccess = () => resolve(req.result);
       });
+      // 一覧の照合。全冊の読み取りで画面側を止めない。
+      if (data.list) return self.postMessage(await summaries(database));
+      if (data.cover) return self.postMessage(await firstPage(database, data.cover));
       const result = await commitBook(database, data.base, null, data.ink, data.revision);
       // タイトル、点列や例外の内容は返さない。
       if (!result) self.postMessage(null);
@@ -336,8 +352,192 @@ if (typeof DedicatedWorkerGlobalScope !== "undefined" && self instanceof Dedicat
     } catch {
       self.postMessage({failed:true});
     } finally {
+      // 一覧を返した後に、変わったノートの「前の状態」を残す。残せなくても、一覧と保存には影響しない。
+      if (data.list && database) {
+        await keepHistory(database, lastRows, allRead).catch(() => {});
+        self.close();
+      }
       database?.close();
     }
+  };
+}
+
+// 前の状態。間違えて消した時に戻れるよう、変わったノートの写しを、この端末の別の保存場所に置く。
+// ノートの保存場所と分けてあるので、前の版でもノートはそのまま開ける。写真とPDFは写さず、同じものを指す。
+// 1冊につき新しい3つと、30日前までの1日1つ。全部で約150MBを超えたら古いものから外す。
+const historyMost = 150e6, historyDays = 30;
+function openHistory() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open("sora-history", 1);
+    req.onupgradeneeded = () => {
+      for (const name of ["info", "data"]) req.result.createObjectStore(name);
+    };
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      // 空き容量のために消す時は、すぐ譲る。
+      req.result.onversionchange = () => req.result.close();
+      resolve(req.result);
+    };
+  });
+}
+const asked = (req) => new Promise((resolve, reject) => {
+  req.onsuccess = () => resolve(req.result);
+  req.onerror = () => reject(req.error);
+});
+const written = (tx) => new Promise((resolve, reject) => {
+  tx.oncomplete = () => resolve();
+  tx.onabort = () => reject(tx.error || Error("保存失敗"));
+});
+async function withHistory(work) {
+  const history = await openHistory();
+  try { return await work(history, (await asked(history.transaction("info").objectStore("info").getAll())).sort((a, b) => b.time - a.time)); }
+  finally { history.close(); }
+}
+// 残すものを選び、外すものの番号を返す。infos は新しい順。
+export function oldHistory(infos, now = Date.now(), most = historyMost) {
+  const counts = new Map(), days = new Set(), drop = [], left = [];
+  for (const v of infos) {
+    const n = counts.get(v.book) || 0, day = v.book + new Date(v.time).toDateString(), first = !days.has(day);
+    counts.set(v.book, n + 1);
+    days.add(day);
+    if (n < 3 || first && now - v.time < historyDays * 86400000) left.push(v);
+    else drop.push(v.key);
+  }
+  let size = left.reduce((n, v) => n + v.size, 0);
+  while (size > most && left.length) {
+    const v = left.pop();
+    size -= v.size;
+    drop.push(v.key);
+  }
+  return drop;
+}
+export function keepHistory(database, rows, whole) {
+  return withHistory(async (history, infos) => {
+    // 前の版などで消されたノートの分を残さない。読み取れないノートがある時は消さない。
+    const alive = new Set(rows.map((row) => row.id)), lost = whole ? infos.filter((v) => !alive.has(v.book)) : [];
+    if (lost.length) {
+      const tx = history.transaction(["info", "data"], "readwrite");
+      for (const v of lost) for (const name of ["info", "data"]) tx.objectStore(name).delete(v.key);
+      await written(tx);
+      infos = infos.filter((v) => alive.has(v.book));
+    }
+    const known = new Set(infos.map((v) => v.book + ":" + v.revision));
+    for (const row of rows) {
+      if (!row.revision || known.has(row.id + ":" + row.revision)) continue;
+      const b = await asked(database.transaction("books").objectStore("books").get(row.id));
+      if (!b) continue;
+      const files = new Set();
+      let strokes = 0, points = 0;
+      filesOf(b, files);
+      for (const p of [...b.pages, ...(b.trash || []).map((t) => t.page)])
+        for (const s of p.items) { strokes++; points += s.pts?.length || 1; }
+      const info = { key: crypto.randomUUID(), book: row.id, time: b.time || 0, revision: b.revision, title: b.title,
+        count: b.pages.length, strokes: b.pages.reduce((n, p) => n + p.items.length, 0), size: points * 35 + strokes * 100 + b.pages.length * 200, files: [...files] };
+      // 1冊で場所を使い切る大きさのものは残さない。
+      if (info.size > historyMost / 2) continue;
+      infos.unshift(info);
+      infos.sort((x, y) => y.time - x.time);
+      const drop = oldHistory(infos), tx = history.transaction(["info", "data"], "readwrite");
+      if (!drop.includes(info.key)) {
+        tx.objectStore("info").put(info, info.key);
+        tx.objectStore("data").put(b, info.key);
+      }
+      for (const key of drop) for (const name of ["info", "data"]) tx.objectStore(name).delete(key);
+      infos = infos.filter((v) => !drop.includes(v.key));
+      await written(tx);
+    }
+  });
+}
+export const historyOf = (id) => withHistory((_, infos) => infos.filter((v) => v.book === id));
+// ほかのノートの「前の状態」が使っている写真とPDF。
+export const historyFiles = (ids) => withHistory((_, infos) => infos.filter((v) => !ids.includes(v.book)).flatMap((v) => v.files));
+// 完全に削除したノートやページが残らないよう、そのノートの分を全部消す。
+export const forgetHistory = (ids) => withHistory((history, infos) => {
+  const tx = history.transaction(["info", "data"], "readwrite");
+  for (const v of infos) if (ids.includes(v.book)) for (const name of ["info", "data"]) tx.objectStore(name).delete(v.key);
+  return written(tx);
+});
+// 空きが足りない時に、ノートの保存を優先して全部手放す。
+export const clearHistory = () => new Promise((resolve) => {
+  const req = indexedDB.deleteDatabase("sora-history");
+  req.onsuccess = req.onerror = req.onblocked = () => resolve();
+});
+// 前の状態を、新しい1冊として足す。今のノートは変えない。
+export async function openPast(database, key, title) {
+  const b = await withHistory((history) => asked(history.transaction("data").objectStore("data").get(key)));
+  if (!b) throw Error("前の状態が見つかりません");
+  const { stamps, ...rest } = b, fresh = crypto.randomUUID(), tx = database.transaction("books", "readwrite");
+  if (rest.folder === bin) delete rest.folder;
+  tx.objectStore("books").add({ ...renewed(rest, b.id, fresh), title, time: Date.now() }, fresh);
+  await written(tx);
+  return fresh;
+}
+
+// 一覧の要約を裏の処理で読む。使えない時と返事が無い時は、画面側で読む。
+export function listBooks(link, stop) {
+  return new Promise((resolve, reject) => {
+    let worker, done = false;
+    const finish = (rows) => {
+      if (done) return;
+      done = true;
+      clearInterval(watch);
+      // 一覧の画面では、返事の後も「前の状態」を残し終えるまで動かす。書き始める時は end で止める。
+      if (rows && stop) stop.end = () => worker?.terminate();
+      else worker?.terminate();
+      if (rows) resolve(rows);
+      else if (stop?.now) reject(Error("中止"));
+      else Promise.resolve().then(link).then((database) => summaries(database, stop)).then(resolve, reject);
+    };
+    // 冊数が多いと時間がかかるので長めに待つ。途中で要らなくなったら止める。
+    const began = Date.now();
+    const watch = setInterval(() => { if (stop?.now || Date.now() - began > 15000) finish(); }, 100);
+    try {
+      worker = new Worker("./storage.js?v=ink40", {type:"module"});
+      worker.onerror = worker.onmessageerror = (event) => { event.preventDefault?.(); finish(); };
+      worker.onmessage = ({data}) => finish(Array.isArray(data?.rows) ? data : null);
+      worker.postMessage({list:true});
+    } catch { finish(); }
+  });
+}
+
+// 表紙に使う1ページ目だけを取り出す。
+function firstPage(database, id) {
+  return new Promise((resolve, reject) => {
+    const read = database.transaction("books").objectStore("books").get(id);
+    read.onerror = () => reject(read.error);
+    read.onsuccess = () => {
+      const b = read.result, page = b?.pages?.[0];
+      if (page) resolve({ page, pdf: b.pdf, more: b.more });
+      else reject(Error("ページがありません"));
+    };
+  });
+}
+// 表紙の絵を続けて描く間だけ、裏の処理を1つ使い回す。使えない時は画面側で読む。
+export function coverReader(link) {
+  let worker, broken = false, closed = false, cancel = null, last = Promise.resolve();
+  const close = () => { worker?.terminate(); worker = null; };
+  const ask = (id) => new Promise((resolve) => {
+    const finish = cancel = (value) => { clearTimeout(timer); cancel = null; resolve(value); };
+    const fail = (event) => { event?.preventDefault?.(); broken = true; close(); finish(null); };
+    const timer = setTimeout(fail, 8000);
+    try {
+      worker ??= new Worker("./storage.js?v=ink40", {type:"module"});
+      worker.onerror = worker.onmessageerror = fail;
+      worker.onmessage = ({data}) => finish(data?.page ? data : null);
+      worker.postMessage({cover:id});
+    } catch { fail(); }
+  });
+  return {
+    // 描き終えたら処理を閉じて、メモリを返す。次に要る時にまた作る。
+    rest: close,
+    close() { closed = true; close(); cancel?.(null); },
+    first(id) {
+      return last = last.catch(() => {}).then(async () => {
+        const got = !broken && !closed && await ask(id);
+        if (closed) throw Error("中止");
+        return got || firstPage(await link(), id);
+      });
+    },
   };
 }
 
@@ -366,7 +566,7 @@ export function inkSaver(database, book, report) {
       };
       const timeout = setTimeout(fallback, 4000);
       try {
-        worker ??= new Worker("./storage.js?v=ink39", {type:"module"});
+        worker ??= new Worker("./storage.js?v=ink40", {type:"module"});
         worker.onerror = worker.onmessageerror = fallback;
         worker.onmessage = ({data}) => {
           clearTimeout(timeout);

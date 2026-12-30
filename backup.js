@@ -66,7 +66,7 @@ async function archive(books, read, options, partial) {
     skipped = [],
     noPreview = [],
     noTrash = [];
-  const bins = [], spares = new Map();
+  const bins = [], spares = new Map(), extras = new Map();
   let pages = 0;
   for (const [index, source] of books.entries()) {
     let book;
@@ -94,31 +94,42 @@ async function archive(books, read, options, partial) {
         additions.set(id, { path, type, blob: part.blob });
         items.push(part);
       }
+      // あとから足したPDF。旧版でも復元を止めないよう、files とは分けて書く。
+      const joined = new Map();
+      for (const { id } of book.more || []) {
+        if (extras.has(id) || joined.has(id)) continue;
+        const blob = await read(id);
+        check(blob?.size);
+        const path = "more/" + number(extras.size + joined.size + 1) + ".pdf", part = await entry(path, blob, true);
+        joined.set(id, { path, type: "application/pdf", blob: part.blob });
+        items.push(part);
+      }
       // A rendering failure must not prevent recovery of the editable data.
       if (options.preview) {
-        const extras = [];
+        const drawn = [];
         try {
-          const { portablePDF } = await import("./portable.js?v=ink39");
+          const { portablePDF } = await import("./portable.js?v=ink40");
           const pdf = await portablePDF(
             book,
-            (id) => (additions.get(id) || assets.get(id)).blob,
+            (id) => (additions.get(id) || assets.get(id) || joined.get(id) || extras.get(id)).blob,
             {
               ...options,
               onPage: (n, total) =>
                 options.progress?.(index + 1, books.length, n, total),
               onInk: async (i, svg) =>
-                extras.push(
+                drawn.push(
                   await entry(folder + "/ink/" + number(i + 1) + ".svg", svg),
                 ),
             },
           );
           items.push(await entry(folder + "/pages.pdf", pdf));
-          for (const part of extras) items.push(part);
+          for (const part of drawn) items.push(part);
         } catch {
           noPreview.push(book.title || folder);
         }
       }
       for (const [id, data] of additions) assets.set(id, data);
+      for (const [id, data] of joined) extras.set(id, data);
       for (const part of items) entries.push(part);
       // ゴミ箱を読めなくても、ノート本体のバックアップは止めない。
       if (trash?.length) {
@@ -162,6 +173,7 @@ async function archive(books, read, options, partial) {
     skipped,
     noPreview,
     ...(bins.length ? { trash: bins, trashFiles: listed(spares) } : {}),
+    ...(extras.size ? { moreFiles: listed(extras) } : {}),
   };
   if (notebooks.length) {
     entries.push(await entry("index.json", json(manifest)));
@@ -170,6 +182,7 @@ async function archive(books, read, options, partial) {
         ? "pages.pdf を開くとノートを読めます。ink は各ページの筆跡です。"
         : "救出用のZIPです。閲覧用PDFとSVGは含みません。",
       "original は元のPDF、images は挿入画像です。対応関係は index.json を参照してください。",
+      ...(extras.size ? ["more は、あとからノートに入れたPDFです。"] : []),
       ...(bins.length ? ["trash.json と trash は、ゴミ箱に入れたページです。pages.pdf と ink には含みません。"] : []),
       "再編集するときは ZIP を展開せずに Sora Notes で復元してください。",
       "",
@@ -215,7 +228,8 @@ async function readArchive(f, inspectOnly = false) {
     ids = new Set(),
     files = new Map(),
     paths = new Set(),
-    pdfs = [];
+    pdfs = [],
+    added = new Set();
   for (const { path, title } of info.notebooks) {
     check(/^notes\/\d+\/notebook\.json$/.test(path) && !paths.has(path));
     paths.add(path);
@@ -223,6 +237,10 @@ async function readArchive(f, inspectOnly = false) {
     check(book.title === title);
     for (const id of references([book])) ids.add(id);
     pdfs.push(book.pdf);
+    for (const m of book.more || []) {
+      check(typeof m?.id === "string" && Number.isSafeInteger(m.at) && m.at > 0);
+      added.add(m.id);
+    }
     if (inspectOnly) {
       rows.push({
         id: book.id,
@@ -249,7 +267,17 @@ async function readArchive(f, inspectOnly = false) {
     if (checksums) verified.set(attachment, checksums.get(path));
     return attachment;
   };
-  const spares = new Map(), bins = new Set();
+  const spares = new Map(), bins = new Set(), seen = new Set();
+  for (const file of info.moreFiles || []) {
+    const { id, path, type } = file;
+    check(typeof id === "string" && type === "application/pdf" && added.has(id) && !seen.has(id));
+    check(/^more\/\d+\.pdf$/.test(path) && !paths.has(path));
+    paths.add(path);
+    seen.add(id);
+    spares.set(id, attach(file));
+  }
+  // 前の版が作ったZIPには、足したPDFが入っていない。ノートは復元し、足りないことは一覧で分かるようにする。
+  if (info.moreFiles) check(seen.size === added.size);
   for (const file of info.trashFiles || []) {
     const { id, path, type } = file;
     check(typeof id === "string" && typeof type === "string" && !spares.has(id));
@@ -287,7 +315,7 @@ export async function inspectArchive(f) {
   });
   return {
     rows,
-    attachments: files.size + (info.trashFiles?.length || 0),
+    attachments: files.size + (info.trashFiles?.length || 0) + (info.moreFiles?.length || 0),
     pages: rows.reduce((total, row) => total + row.count, 0),
     partial: !Array.isArray(info.skipped) || info.skipped.length > 0,
     missing: missing.length,
@@ -308,7 +336,7 @@ export function selectCopy({ books, files }, index) {
     check(files.has(id));
     attachments.set(id, files.get(id));
   }
-  for (const id of trashIds(selected[0]))
+  for (const id of [...trashIds(selected[0]), ...(selected[0].more || []).map((m) => m.id)])
     if (files.has(id)) attachments.set(id, files.get(id));
   return { books: selected, files: attachments };
 }
@@ -322,6 +350,7 @@ export async function unpack(f) {
     b.id = crypto.randomUUID();
     b.title += "（復元コピー）";
     if (b.pdf) b.pdf = keys.get(b.pdf);
+    if (b.more) b.more = b.more.map((m) => ({ ...m, id: keys.get(m.id) || m.id }));
     for (const p of b.pages)
       for (const s of p.items) if (s.id) s.id = keys.get(s.id);
     if (b.trash !== undefined) {
