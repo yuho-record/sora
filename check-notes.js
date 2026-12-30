@@ -7,6 +7,17 @@ function read(db,store,key){
  r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)
  })
 }
+// 写真やPDFが欠けていても、書いた線は取り出せるようにする。欠けた所には、透明な絵か白紙のPDFを入れる。
+const clear=()=>new Blob([Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGBgAAAABQABh6FO1AAAAABJRU5ErkJggg=="),c=>c.charCodeAt(0))],{type:"image/png"})
+function blank(pages){
+ const count=Math.max(1,...pages.map(p=>p.num||0)),tall=new Set(pages.filter(p=>p.num&&p.items.some(s=>s.pts?s.pts.some(q=>q[1]>1400):s.y+s.h>1400)).map(p=>p.num))
+ let out="%PDF-1.4\n";const at=[],add=text=>{at.push(out.length);out+=at.length+" 0 obj"+text+"endobj\n"}
+ add("<</Type/Catalog/Pages 2 0 R>>")
+ add("<</Type/Pages/Count "+count+"/Kids["+Array.from({length:count},(_,i)=>i+3+" 0 R").join(" ")+"]>>")
+ for(let i=1;i<=count;i++)add("<</Type/Page/Parent 2 0 R/MediaBox[0 0 "+(tall.has(i)?"595 842":"842 595")+"]>>")
+ const x=out.length
+ return new Blob([out+"xref\n0 "+(at.length+1)+"\n0000000000 65535 f \n"+at.map(v=>String(v).padStart(10,"0")+" 00000 n \n").join("")+"trailer<</Size "+(at.length+1)+"/Root 1 0 R>>\nstartxref\n"+x+"\n%%EOF"],{type:"application/pdf"})
+}
 function show(db,b){
  const row=document.createElement("section"),label=document.createElement("p"),btn=document.createElement("button")
  label.textContent=b.title+" ｜ "+b.pages.length+"ページ"
@@ -14,13 +25,19 @@ function show(db,b){
  btn.onclick=async()=>{
   btn.disabled=true
   try{
-   const {pack}=await import("./backup.js?v=ink41")
-   const file=await pack([b],id=>read(db,"files",id))
+   const {pack}=await import("./backup.js?v=ink42")
+   const lost=new Set(),papers=new Set([b.pdf,...(b.more||[]).map(m=>m.id)])
+   const file=await pack([b],async id=>{
+    const kept=await read(db,"files",id).catch(()=>null)
+    if(kept?.size)return kept
+    lost.add(id)
+    return papers.has(id)?blank(b.pages):clear()
+   })
    const a=document.createElement("a")
    a.href=URL.createObjectURL(file);a.download="Sora-recovery.zip";a.textContent="ファイルに保存（.zip）"
    btn.replaceWith(a)
    const msg=document.createElement("p")
-   msg.textContent="救出用ZIPには編集データと添付が入ります。Sora Notesの「ZIP復元」で開けます。バックアップは暗号化されていません。"
+   msg.textContent="救出用ZIPには編集データと添付が入ります。Sora Notesの「ZIP復元」で開けます。バックアップは暗号化されていません。"+(lost.size?"写真かPDFを"+lost.size+"点読み取れなかったため、そこは空白です。書いた線は全部入っています。":"")
    row.append(msg)
   }catch{btn.textContent="バックアップに失敗しました。再試行";btn.disabled=false}
  }

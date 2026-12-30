@@ -87,12 +87,12 @@ function renewed(b, id, fresh) {
 export const bin = "ゴミ箱";
 // ゴミ箱のノートを完全に消す。list は [id, 版]。見ていた時から変わっていたら、1冊も消さない。
 // 写真とPDFは、残るノート（そのゴミ箱のページも）が1か所でも使っていれば残す。
-// spared は、ほかのノートの「前の状態」が使っている写真とPDF。
+// spared は、ほかのノートの「前の状態」が使っている写真とPDF。読み取れなかった時は null を渡し、1点も消さない。
 export function purgeBooks(database, list, spared = []) {
   return new Promise((resolve, reject) => {
     const tx = database.transaction(["books", "files"], "readwrite"), store = tx.objectStore("books");
     const gone = new Map(list), found = new Set(), drop = new Set(), keep = new Set(spared);
-    let unclear = false, failure;
+    let unclear = !spared, failure;
     const cursor = store.openCursor();
     cursor.onsuccess = () => {
       const item = cursor.result;
@@ -492,7 +492,7 @@ export function listBooks(link, stop) {
     const began = Date.now();
     const watch = setInterval(() => { if (stop?.now || Date.now() - began > 15000) finish(); }, 100);
     try {
-      worker = new Worker("./storage.js?v=ink41", {type:"module"});
+      worker = new Worker("./storage.js?v=ink42", {type:"module"});
       worker.onerror = worker.onmessageerror = (event) => { event.preventDefault?.(); finish(); };
       worker.onmessage = ({data}) => finish(Array.isArray(data?.rows) ? data : null);
       worker.postMessage({list:true});
@@ -521,7 +521,7 @@ export function coverReader(link) {
     const fail = (event) => { event?.preventDefault?.(); broken = true; close(); finish(null); };
     const timer = setTimeout(fail, 8000);
     try {
-      worker ??= new Worker("./storage.js?v=ink41", {type:"module"});
+      worker ??= new Worker("./storage.js?v=ink42", {type:"module"});
       worker.onerror = worker.onmessageerror = fail;
       worker.onmessage = ({data}) => finish(data?.page ? data : null);
       worker.postMessage({cover:id});
@@ -566,7 +566,7 @@ export function inkSaver(database, book, report) {
       };
       const timeout = setTimeout(fallback, 4000);
       try {
-        worker ??= new Worker("./storage.js?v=ink41", {type:"module"});
+        worker ??= new Worker("./storage.js?v=ink42", {type:"module"});
         worker.onerror = worker.onmessageerror = fallback;
         worker.onmessage = ({data}) => {
           clearTimeout(timeout);

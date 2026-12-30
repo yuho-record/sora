@@ -1008,6 +1008,61 @@ footer > * {
 #sortBooks[hidden] {
   display: none;
 }
+#folders button {
+  gap: 6px;
+  min-height: 44px;
+}
+#folders svg {
+  width: 18px;
+  height: 18px;
+}
+#folders #newFolder {
+  background: white;
+  border: 1px dashed #9db7dd;
+}
+/* ノートを持ち上げている間は、下の方の一覧からでもフォルダへ入れられるように、上に留める。 */
+#folders.dropping {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  padding: 10px 0;
+  background: #f7f8fa;
+}
+#folders.dropping [data-into] {
+  outline: 2px dashed #7aa0dc;
+  outline-offset: 1px;
+}
+#folders.dropping .over {
+  outline: 3px solid #205abb;
+  background: #205abb;
+  color: white;
+}
+#folders.dropping > :not([data-into]) {
+  opacity: 0.35;
+}
+.book {
+  -webkit-touch-callout: none;
+}
+.book.along {
+  opacity: 0.35;
+}
+#carried {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 5;
+  max-width: 220px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: white;
+  box-shadow: 0 8px 22px #0b254544;
+  color: #205abb;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
 #shelfTools #binPurge {
   color: #b3261e;
 }
@@ -1368,28 +1423,32 @@ main > .line:first-child {
   justify-content: flex-start;
   gap: 0;
 }
-/* フォルダが無い時は、「整理」を検索と同じ行に置く。 */
-@media (min-width: 721px) {
-  #finder:has(#find:not([hidden])) + #folders:not(:has(.folder)) {
-    margin-top: -60px;
-    margin-bottom: 16px;
-    pointer-events: none;
-  }
-  #finder:has(#find:not([hidden])) + #folders:not(:has(.folder)) button {
-    pointer-events: auto;
-  }
-}
 #room.short {
   color: #b3261e;
   font-weight: 600;
 }
 
-/* 文字。画面のキーボードに隠れないよう、窓を上に寄せる。 */
-#textDialog { width: min(620px, 92vw); margin-top: 16px; }
-#textValue { width: 100%; box-sizing: border-box; font: inherit; font-size: 20px; line-height: 1.5; padding: 10px 12px; border: 1px solid #b8c3d1; border-radius: 10px; background: #fff; resize: none; }
-#textLook { flex-wrap: wrap; margin: 12px 0; }
-#textLook button[aria-pressed="true"] { outline: 3px solid #2563d7; outline-offset: 1px; }
-#textLook .swatch { width: 44px; min-width: 44px; height: 44px; padding: 0; border-radius: 50%; background: var(--ink); }
+/* 文字を紙の上で直に打つ。透明な面が編集画面を覆い、欄の外に触れたら確定する。 */
+#textLayer:not([hidden]) { position: fixed; inset: 0; z-index: 6; touch-action: none; cursor: default; }
+#textField {
+  position: absolute; left: 0; top: 0; margin: 0; border: 0; border-radius: 0; box-sizing: border-box; background: #ffffff66;
+  outline: 3px dashed #2563d7; outline-offset: 2px; resize: none; overflow: hidden; transform-origin: 0 0; appearance: none; -webkit-appearance: none;
+  -webkit-user-select: text; user-select: text; touch-action: auto;
+}
+#textField, #textMirror { white-space: pre-wrap; overflow-wrap: anywhere; line-break: strict; letter-spacing: 0; text-align: left; text-spacing-trim: space-all; text-autospace: no-autospace; }
+#textMirror { position: fixed; left: 0; top: 0; visibility: hidden; pointer-events: none; }
+#textBar {
+  position: absolute; left: 50%; transform: translateX(-50%); display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px;
+  width: max-content; max-width: calc(100% - 12px); box-sizing: border-box; padding: 5px 8px; border: 1px solid #29426b26; border-radius: 14px; background: #fffffffa; box-shadow: 0 3px 16px #182f5426;
+}
+#textBar button, #textBar select { min-width: 44px; height: 44px; justify-content: center; }
+#textBar button:disabled { opacity: 0.4; }
+#textInks { display: flex; }
+#textInks button { padding: 0; background: none; }
+#textInks button::before { content: ""; width: 26px; height: 26px; border-radius: 50%; background: var(--ink); border: 1px solid #0001; }
+#textInks [aria-pressed="true"]::before { outline: 3px solid #2563d7; outline-offset: 2px; }
+#textNote { flex-basis: 100%; margin: 0; padding: 4px 6px; max-width: 520px; font-size: 13px; }
+#textNote:empty { display: none; }
 #pastDialog { width: min(560px, 92vw); }
 #pastList { display: grid; gap: 8px; max-height: 55vh; overflow: auto; }
 #pastList button { background: #eef3fb; display: flex; justify-content: space-between; align-items: center; min-height: 48px; }

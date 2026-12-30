@@ -108,7 +108,7 @@ async function archive(books, read, options, partial) {
       if (options.preview) {
         const drawn = [];
         try {
-          const { portablePDF } = await import("./portable.js?v=ink41");
+          const { portablePDF } = await import("./portable.js?v=ink42");
           const pdf = await portablePDF(
             book,
             (id) => (additions.get(id) || assets.get(id) || joined.get(id) || extras.get(id)).blob,
@@ -344,21 +344,32 @@ export function selectCopy({ books, files }, index) {
 export async function unpack(f) {
   const { books, files: listed, spares } = await readArchive(f);
   const files = new Map([...listed, ...[...spares].filter(([id]) => !listed.has(id))]);
-  const keys = new Map();
+  const keys = new Map(), fresh = new Map();
   for (const id of files.keys()) keys.set(id, crypto.randomUUID());
+  // 一緒に戻すノートどうしのリンクは、戻した側を指す。元のノートが残っていても、そちらを開かない。
+  for (const b of books) fresh.set(b.id, crypto.randomUUID());
+  const own = (link) => fresh.has(link?.book) ? { ...link, book: fresh.get(link.book) } : link;
+  const relink = (p) => {
+    if (Array.isArray(p.refs)) p.refs = p.refs.map(own);
+    for (const s of p.items) if (s.link) s.link = own(s.link);
+  };
   for (const b of books) {
-    b.id = crypto.randomUUID();
+    b.id = fresh.get(b.id);
     b.title += "（復元コピー）";
     if (b.pdf) b.pdf = keys.get(b.pdf);
     if (b.more) b.more = b.more.map((m) => ({ ...m, id: keys.get(m.id) || m.id }));
-    for (const p of b.pages)
+    for (const p of b.pages) {
       for (const s of p.items) if (s.id) s.id = keys.get(s.id);
+      relink(p);
+    }
     if (b.trash !== undefined) {
       b.trash = trashed(b).map((t) => ({ ...t, at: Number.isInteger(t.at) ? t.at : 0,
         before: Array.isArray(t.before) ? t.before : [] }));
       if (!b.trash.length) delete b.trash;
-      for (const { page } of trashed(b))
+      for (const { page } of trashed(b)) {
         for (const s of page.items) if (s.id) s.id = keys.get(s.id) || s.id;
+        relink(page);
+      }
     }
   }
   return {
