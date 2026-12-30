@@ -1,4 +1,4 @@
-import { strokePaths, landing, landingView, landingWait, entryTip, batchPressure, pageSize, paperColors, paperTone, dotStep, cropOf, imageFrame, drawPhoto, tidyShape, denseLine } from "./ink.js?v=ink43";
+import { strokePaths, landing, landingView, landingWait, entryTip, batchPressure, pageSize, paperColors, paperTone, dotStep, cropOf, imageFrame, drawPhoto, tidyShape, denseLine } from "./ink.js?v=ink44";
 import { addRef, keepStamp,
   commitBook,
   commitTransfer,
@@ -7,8 +7,8 @@ import { addRef, keepStamp,
   listBooks,
   editions,
   matchesLibrary, fileBooks, bin, purgeBooks, copyBooks,
-  historyOf, historyFiles, forgetHistory, clearHistory, openPast } from "./storage.js?v=ink43";
-const backup = () => import("./backup.js?v=ink43");
+  historyOf, historyFiles, forgetHistory, clearHistory, openPast } from "./storage.js?v=ink44";
+const backup = () => import("./backup.js?v=ink44");
 const $ = (id) => document.getElementById(id);
 // 2画面の時は、使っている側の面を指す。
 let desk = $("desk"),
@@ -125,7 +125,7 @@ function boxOf(element) {
 }
 // ページ自体が動いていたら元に戻す。キーボードを出している間は、Safariが入力欄を見せるために動かすので待つ。
 function settle() {
-  if (document.activeElement?.matches("input:not([type=checkbox]):not([type=radio]),textarea")) return;
+  if (document.activeElement?.matches("input:not([type=checkbox]):not([type=radio]),textarea,#textField")) return;
   const v = window.visualViewport;
   if (!(window.scrollX || window.scrollY || v?.offsetLeft > 1 || v?.offsetTop > 1)) return;
   window.scrollTo(0, 0);
@@ -354,12 +354,12 @@ async function makeRoom() {
   await clearHistory();
 }
 async function showRoom() {
-  const { used, quota, short } = await roomLeft();
+  const room = $("room"), { used, quota, short } = await roomLeft();
   const size = (n) => n >= 1e9 ? (n / 1e9).toFixed(1) + "GB" : Math.max(1, Math.round(n / 1e6)) + "MB";
-  $("room").textContent = !used ? "" : short
+  room.textContent = !used ? "" : short
     ? "保存できる残りが少なくなっています（約" + size(Math.max(0, quota - used)) + "）。「一括保存」で控えを残し、要らないノートを減らしてください。"
     : "使用 約" + size(used);
-  $("room").classList.toggle("short", short);
+  room.classList.toggle("short", short);
 }
 // 一覧の並び。選んだ順は、この端末の設定にだけ残す。題名順では「第2回」を「第10回」より前に置く。
 const orderKey = "sora.order.v1";
@@ -3865,6 +3865,7 @@ function closeStamps() {
 // 閉じた時、板の分だけ下げてあった最初のページを上へ戻す。貼った物を選んだままなら、操作の列も出し直す。
 function putAwayStamps() {
   closeStamps();
+  if (group && active === null) showEdit();
   if (!ready || active !== null || !continuous() || !(columnRects().find((r) => r.n === 0)?.top > 12.5)) return;
   stopColumn();
   layout();
@@ -3920,6 +3921,7 @@ async function openStamps() {
     $("stampList").append(b);
     stampView.observe(b);
   });
+  if (group && active === null) showEdit();
 }
 async function placeStamp({ items }) {
   if (!canUseClipboard()) return;
@@ -4957,12 +4959,14 @@ function positionEdit(at) {
   const top = y + (at ? at[1] : group.t) * scale - h - 14;
   const bottom = y + (at ? at[1] : group.b) * scale + 14;
   const left = x + (at ? at[0] : (group.l + group.r) / 2) * scale - w / 2;
-  const clamp = (v, max) => Math.max(4, Math.min(v, max - 4));
+  const clamp = (v, max, min = 4) => Math.max(min, Math.min(v, max - 4));
+  // スタンプの板が開いている時は、見本に重ならないように、板の下に置く。
+  const free = stampPanel.hidden ? 4 : stampPanel.offsetTop + stampPanel.offsetHeight - desk.offsetTop + 6;
   layers.style.left =
     desk.offsetLeft + clamp(left, desk.clientWidth - w) + "px";
   layers.style.top =
     desk.offsetTop +
-    clamp(top >= 4 ? top : bottom, desk.clientHeight - h) +
+    clamp(top >= free ? top : bottom, desk.clientHeight - h, free) +
     "px";
 }
 function reorderImage(front) {
@@ -6083,7 +6087,8 @@ function undo(from, to) {
 const steps = [button("actions", "undo-2", "取り消す", () => undo(history, redo)), button("actions", "redo-2", "やり直す", () => undo(redo, history))];
 // 戻せる物が無い時は薄くする。変わった時だけ書き替える。
 function showSteps() {
-  const idle = [!history.length && !cutPage, !redo.length || !!cutPage];
+  // 文字を打つ間は、打っている文字だけを戻す。
+  const idle = writing ? [writing.composing || !writing.undo.length, writing.composing || !writing.redo.length] : [!history.length && !cutPage, !redo.length || !!cutPage];
   steps.forEach((b, i) => {
     if (b.classList.contains("idle") === idle[i]) return;
     b.classList.toggle("idle", idle[i]);
@@ -6364,6 +6369,7 @@ async function placeImage(item, img, blob, old, select = true) {
 // 文字。書いた文字は画像にして置き、直す時のために元の文字も項目に残す（text）。
 // 前の版でも画像として見え、動かす・消す・ZIPに入れることもできる。
 // 書体は、ゴシックの時は残さない（前の版が作った文字と同じ形になる）。
+// 一部だけ変えた大きさと色は parts に残す。[{at, to, size?, color?}] の at から to の手前まで。使わない時は項目を作らない。
 const textFonts = {
   gothic: ["ゴシック", "-apple-system, 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', sans-serif"],
   maru: ["丸ゴシック", "'Hiragino Maru Gothic ProN', 'Hiragino Maru Gothic Pro', sans-serif"],
@@ -6375,56 +6381,140 @@ const textFamily = (font) => (textFonts[font] || textFonts.gothic)[1];
 const textFont = (size, font) => size + "px " + textFamily(font);
 const letters = (s) => typeof Intl.Segmenter === "function"
   ? [...new Intl.Segmenter("ja", { granularity: "grapheme" }).segment(s)].map((v) => v.segment) : [...s];
-// 折り返す所は、打つ欄と同じ書式の見えない写しから読み取る。打っている時と、置いた後で、行が変わらない。
+// 折り返しと1文字ずつの位置は、打つ欄と同じ書式の見えない写しから読み取る。打っている時と置いた後で、行も字間も変わらない。
 const textMirror = document.createElement("div");
 textMirror.id = "textMirror";
 textMirror.setAttribute("aria-hidden", "true");
 document.body.append(textMirror);
-function textLines({ v, size, font }, most) {
-  const high = textHigh(size);
-  Object.assign(textMirror.style, { fontFamily: textFamily(font), fontSize: size + "px", lineHeight: high + "px", width: most + "px" });
-  textMirror.textContent = v;
-  const node = textMirror.firstChild, box = textMirror.getBoundingClientRect(), tall = high * box.width / most;
-  const range = document.createRange(), lines = [""];
-  let at = 0, row = null;
+const textPad = (size) => Math.ceil(size * 0.2), textHigh = (size) => Math.round(size * 1.5);
+// 一部だけの見た目は、扱う間だけ1文字ごとの印（marks）にする。打っても消しても、印は文字と一緒に動く。
+const sameMark = (a, b) => a?.size === b?.size && a?.color === b?.color;
+function newMark(size, color) {
+  return size || color ? { ...(size ? { size } : {}), ...(color ? { color } : {}) } : null;
+}
+function marksOf(parts, length) {
+  const marks = Array(length).fill(null);
+  for (const { at, to, size, color } of parts || []) marks.fill(newMark(size, color), at, to);
+  return marks;
+}
+function runsOf(marks) {
+  const runs = [];
+  marks.forEach((mark, i) => {
+    if (i && sameMark(mark, marks[i - 1])) runs.at(-1).to = i + 1;
+    else runs.push({ at: i, to: i + 1, mark });
+  });
+  return runs;
+}
+// 全体と同じ値は残さない。
+const partsOf = (marks, look) => runsOf(marks.map((m) => m && newMark(m.size !== look.size && m.size, m.color !== look.color && m.color)))
+  .filter((r) => r.mark).map(({ at, to, mark }) => ({ at, to, ...mark }));
+// 取り込んだZIPの値がおかしい時は、その部分だけを捨てる。
+function cleanParts(parts, v, look) {
+  if (!Array.isArray(parts)) return [];
+  const good = parts.slice(0, 4000).filter((p) => Number.isInteger(p?.at) && Number.isInteger(p.to) && p.at >= 0 && p.at < p.to && p.to <= v.length)
+    .map((p) => ({ at: p.at, to: p.to, size: typeof p.size === "number" && p.size > 5 && p.size < 1000 ? p.size : 0, color: textColor(p.color) === p.color ? p.color : "" }));
+  return partsOf(marksOf(good, v.length), look);
+}
+// 打つ欄と、折り返しを読む写しの両方を、同じ形で作る。
+function fillText(box, v, marks, gap = null) {
+  const nodes = [];
+  const put = (text, mark) => {
+    if (!text) return;
+    if (!mark) return nodes.push(document.createTextNode(text));
+    const span = document.createElement("span");
+    if (mark.size) Object.assign(span.style, { fontSize: mark.size + "px", lineHeight: textHigh(mark.size) + "px" });
+    if (mark.color) span.style.color = mark.color;
+    span.mark = mark;
+    span.textContent = text;
+    nodes.push(span);
+  };
+  const putGap = () => {
+    put(gapMark, gap.mark || { });
+    gap.node = nodes.at(-1).firstChild;
+  };
+  for (const { at, to, mark } of runsOf(marks)) {
+    const cut = gap && gap.at >= at && gap.at < to ? gap.at : at;
+    put(v.slice(at, cut), mark);
+    if (gap?.at === cut && gap.at < to && gap.at >= at) putGap();
+    put(v.slice(cut, to), mark);
+  }
+  if (gap && gap.at === v.length) putGap();
+  // 欄の最後が改行の時も、次の行にカーソルを置けるようにする。
+  if (box === textField && (!v || v.endsWith("\n"))) nodes.push(lastLine);
+  box.replaceChildren(...nodes);
+}
+// 行ごとに分け、描く文字の左端を測る。大きさが混ざった行は、いちばん大きい文字の高さになる。
+// 字間の詰め方は、欄と絵でブラウザごとに違う。かなと漢字は1文字ずつ、ほかは語ごとに、測った所へ描く。
+const wideLetter = /[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef\u{20000}-\u{3ffff}]/u;
+function textRows({ v, size, color, font, parts }, most) {
+  Object.assign(textMirror.style, { fontFamily: textFamily(font), fontSize: size + "px", lineHeight: textHigh(size) + "px", width: most + "px" });
+  const marks = marksOf(parts, v.length);
+  fillText(textMirror, v, marks);
+  const box = textMirror.getBoundingClientRect(), k = most / box.width;
+  const texts = [], walk = document.createTreeWalker(textMirror, NodeFilter.SHOW_TEXT), range = document.createRange();
+  for (let node, at = 0; (node = walk.nextNode()); at += node.length) texts.push({ node, at });
+  const newRow = () => ({ big: size, wide: 0, runs: [] }), rows = [newRow()];
+  let at = 0, on = 0, before = null, open = null;
   for (const part of letters(v)) {
-    const from = at;
+    const from = at, mark = marks[from], one = { size: mark?.size || size, color: mark?.color || color };
     at += part.length;
-    if (part === "\n") {
-      lines.push("");
-      row = null;
-      continue;
-    }
+    while (on < texts.length - 1 && texts[on + 1].at <= from) on++;
     if (part.trim()) {
-      range.setStart(node, from);
-      range.setEnd(node, at);
-      const r = range.getBoundingClientRect(), n = Math.floor((r.top + r.height / 2 - box.top) / tall);
-      if (row !== null && n !== row) lines.push("");
-      row = n;
+      const { node, at: start } = texts[on];
+      range.setStart(node, from - start);
+      range.setEnd(node, Math.min(at - start, node.length));
+      const r = range.getBoundingClientRect(), left = (r.left - box.left) * k;
+      // まん中が前の文字の下の端より下なら、次の行。
+      if (before && r.top + r.height / 2 > before.bottom) {
+        rows.push(newRow());
+        open = null;
+      }
+      before = r;
+      const row = rows.at(-1), wide = wideLetter.test(part);
+      row.wide = Math.max(row.wide, left + r.width * k);
+      if (open && !wide && open.size === one.size && open.color === one.color) {
+        open.s += part;
+        open.left = Math.min(open.left, left);
+      } else row.runs.push(open = { s: part, left, ...one });
+      if (wide) open = null;
+    } else open = null;
+    rows.at(-1).big = Math.max(rows.at(-1).big, one.size);
+    if (part === "\n") {
+      rows.push(newRow());
+      before = null;
     }
-    lines[lines.length - 1] += part;
   }
   textMirror.textContent = "";
-  return lines.map((line) => line.trimEnd());
+  for (const row of rows) row.high = textHigh(row.big);
+  return rows;
 }
-const textPad = (size) => Math.ceil(size * 0.2), textHigh = (size) => Math.round(size * 1.5);
-async function drawText({ v, size, color, font }, most) {
-  const canvas = document.createElement("canvas"), pad = textPad(size), high = textHigh(size);
+async function drawText({ v, size, color, font, parts }, most) {
+  const canvas = document.createElement("canvas"), pad = textPad(size);
   try {
-    const lines = textLines({ v, size, font }, most), ruler = canvas.getContext("2d");
-    ruler.font = textFont(size, font);
-    const wide = Math.max(size, ...lines.map((line) => ruler.measureText(line).width));
-    const w = Math.ceil(wide) + pad * 2, h = lines.length * high + pad * 2;
+    const rows = textRows({ v, size, color, font, parts }, most), ruler = canvas.getContext("2d");
+    const wide = Math.max(size, ...rows.map((row) => row.wide));
+    const w = Math.ceil(wide) + pad * 2, h = rows.reduce((sum, row) => sum + row.high, 0) + pad * 2;
+    // 大きさが混ざった行は、文字の下の線をそろえる。まん中から下の線までの長さは、大きさに比例する。
+    ruler.font = textFont(1000, font);
+    const low = ruler.measureText("あ").fontBoundingBoxAscent;
+    ruler.textBaseline = "middle";
+    const drop = (low - ruler.measureText("あ").fontBoundingBoxAscent) / 1000 || 0.38;
     // 拡大してもにじまないよう2倍で描く。大きい時は、古いiPadで描ける大きさに抑える。
     const k = Math.min(2, Math.sqrt(12e6 / (w * h)));
     canvas.width = Math.round(w * k);
     canvas.height = Math.round(h * k);
     const c = canvas.getContext("2d");
     c.scale(k, k);
-    c.font = textFont(size, font);
-    c.fillStyle = color;
     c.textBaseline = "middle";
-    lines.forEach((s, i) => c.fillText(s, pad, pad + (i + 0.5) * high));
+    let top = pad;
+    for (const row of rows) {
+      for (const run of row.runs) {
+        c.font = textFont(run.size, font);
+        c.fillStyle = run.color;
+        c.fillText(run.s, pad + run.left, top + row.high / 2 + drop * (row.big - run.size));
+      }
+      top += row.high;
+    }
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
     if (!blob?.size) throw Error();
     return { blob, w, h };
@@ -6437,7 +6527,8 @@ const textLooks = (t) => ({ size: textSize(t?.size), color: textColor(t?.color),
 function textOf(item) {
   const t = item?.text;
   if (!item?.id || typeof t?.v !== "string") return null;
-  return { v: t.v, ...textLooks(t), w: t.w > 0 ? t.w : item.w };
+  const look = textLooks(t), parts = cleanParts(t.parts, t.v, look);
+  return { v: t.v, ...look, ...(parts.length ? { parts } : {}), w: t.w > 0 ? t.w : item.w };
 }
 // 最後に選んだ書体・大きさ・色を、次の文字にも使う。この端末の設定に残す。
 const textKey = "sora.text.v1";
@@ -6469,7 +6560,7 @@ function dropDrafts(ids, pages = null) {
 }
 function keepDraft(w, v = null) {
   drafts = drafts.filter((d) => d !== w.draft);
-  w.draft = v === null ? null : { book: w.book, page: w.page, x: w.x, y: w.y, v, ...w.look, ...(w.old ? { old: [w.old.id, w.old.x, w.old.y] } : {}) };
+  w.draft = v === null ? null : { book: w.book, page: w.page, x: w.x, y: w.y, v, ...w.look, ...partsNow(w, v), ...(w.old ? { old: [w.old.id, w.old.x, w.old.y] } : {}) };
   if (w.draft) drafts = [w.draft, ...drafts].slice(0, 20);
   writeDrafts();
 }
@@ -6478,9 +6569,11 @@ function keepDraft(w, v = null) {
 const textLayer = document.createElement("div");
 textLayer.id = "textLayer";
 textLayer.hidden = true;
-textLayer.innerHTML = '<textarea id="textField" maxlength="2000" aria-label="文字" autocapitalize="off" autocomplete="off" spellcheck="false"></textarea><div id="textBar" role="group" aria-label="文字の見た目"><select id="textFace" aria-label="書体"></select><button id="textLess" aria-label="小さく">−</button><select id="textSize" aria-label="文字の大きさ"></select><button id="textMore" aria-label="大きく">＋</button><div id="textInks"></div><button class="primary" id="textDone">完了</button><p id="textNote" role="status"></p></div>';
+textLayer.innerHTML = '<div id="textField" contenteditable="plaintext-only" role="textbox" aria-multiline="true" aria-label="文字" autocapitalize="off" autocorrect="off" spellcheck="false"><br></div><div id="textBar" role="group" aria-label="文字の見た目"><select id="textFace" aria-label="書体"></select><button id="textLess" aria-label="小さく">−</button><button id="textSize" aria-expanded="false" aria-controls="textSizes"></button><button id="textMore" aria-label="大きく">＋</button><div id="textInks"></div><button id="textGo">続きを打つ</button><button class="primary" id="textDone">完了</button><div id="textSizes" role="group" aria-label="大きさを選ぶ" hidden></div><p id="textNote" role="status"></p></div>';
 $("editor").append(textLayer);
-const textField = $("textField"), textBar = $("textBar");
+const textField = $("textField"), lastLine = textField.firstChild, textBar = $("textBar"), mostLetters = 2000;
+// 変えた所の隣に打つ時だけ、カーソルの前に置く幅の無い文字。ノートには残さない。
+const gapMark = "\u200b";
 for (const key in textFonts) $("textFace").add(new Option(textFonts[key][0], key));
 for (const [i, c] of inkColors.entries()) {
   const b = document.createElement("button");
@@ -6491,6 +6584,294 @@ for (const [i, c] of inkColors.entries()) {
   $("textInks").append(b);
 }
 let writing = null, textTap = null;
+// 打つ欄の中身。writing の text と marks が正で、画面の欄はその写し。
+// 変換中の欄には手を出さない。改行・貼り付け・取り消しは自分で行い、ほかは打たれた後の欄と比べて取り込む。
+let held = null, gapTimer = 0, fieldTouched = false;
+const newField = (v, parts) => ({ text: v, marks: marksOf(parts, v.length), sel: [v.length, v.length], last: v.length,
+  stick: null, gap: null, composing: false, start: null, raw: v.includes(gapMark), undo: [], redo: [], typed: 0 });
+const partsNow = (w, v) => {
+  const parts = partsOf(w.marks.slice(0, v.length), w.look);
+  return parts.length ? { parts } : {};
+};
+const sameText = (a, b) => a.v === b.v && sameMark(a, b) && a.font === b.font && JSON.stringify(a.parts || []) === JSON.stringify(b.parts || []);
+// その場所に打つ文字の見た目。両隣が同じ所の中なら同じに、端なら全体の見た目にする。打ち直しと続けて打つ間は、前のまま。
+function typedMark(w, at) {
+  if (w.stick?.at === at) return w.stick.mark;
+  const l = w.marks[at - 1], r = w.marks[at];
+  return newMark(l?.size === r?.size && l?.size, l?.color === r?.color && l?.color);
+}
+const hasGap = (w) => !!w.gap?.node?.isConnected && w.gap.node.data[0] === gapMark;
+// 元の文字に同じ文字が入っている時は、置かないし、取り除かない。
+const withoutGap = (w, s) => (w.raw ? s : s.replaceAll(gapMark, ""));
+function fieldTexts(w) {
+  const list = [], walk = document.createTreeWalker(textField, NodeFilter.SHOW_TEXT);
+  for (let node, at = 0; (node = walk.nextNode()); at += list.at(-1).text.length) list.push({ node, at, text: withoutGap(w, node.data) });
+  return list;
+}
+function offsetIn(w, node, offset) {
+  const range = document.createRange();
+  range.setStart(textField, 0);
+  range.setEnd(node, offset);
+  return withoutGap(w, range.toString()).length;
+}
+// 欄の中で選ばれている範囲。欄の外なら null。
+function pickedNow(w) {
+  const s = getSelection();
+  if (!s.rangeCount || !textField.contains(s.anchorNode) || !textField.contains(s.focusNode)) return null;
+  const r = s.getRangeAt(0);
+  return [offsetIn(w, r.startContainer, r.startOffset), offsetIn(w, r.endContainer, r.endOffset)];
+}
+function pickText(a, b = a) {
+  const w = writing, list = fieldTexts(w), s = getSelection(), range = document.createRange();
+  const spot = (at, first) => {
+    if (a === b && hasGap(w) && w.gap.at === at) return [w.gap.node, 1];
+    const starts = first || !at || w.text[at - 1] === "\n";
+    const t = list.find((t) => starts ? at >= t.at && at < t.at + t.text.length : at > t.at && at <= t.at + t.text.length);
+    if (t) {
+      let n = 0;
+      while (n < t.node.length && withoutGap(w, t.node.data.slice(0, n)).length < at - t.at) n++;
+      return [t.node, n];
+    }
+    const all = textField.childNodes, end = at ? all.length - (all[all.length - 1]?.nodeName === "BR" ? 1 : 0) : 0;
+    return [textField, end];
+  };
+  range.setStart(...spot(a, a !== b));
+  if (a === b) range.collapse(true);
+  else range.setEnd(...spot(b, false));
+  s.removeAllRanges();
+  s.addRange(range);
+  w.sel = [a, b];
+}
+function paintField([a, b], gap = null) {
+  const w = writing;
+  w.gap = gap;
+  fillText(textField, w.text, w.marks, gap);
+  pickText(a, b);
+}
+// 隣の見た目を引き継いでしまう所にカーソルがある時だけ、打つ文字の見た目を先に置く。
+function tendGap() {
+  const w = writing;
+  if (!w || w.composing || w.ending || fieldTouched || held || !pickedNow(w)) return;
+  const [a, b] = w.sel;
+  if (a !== b) return;
+  const left = a > 0 && w.text[a - 1] !== "\n";
+  const mark = typedMark(w, a), need = !w.raw && w.text && !sameMark(mark, w.marks[left ? a - 1 : a]);
+  if (need ? hasGap(w) && w.gap.at === a && sameMark(w.gap.mark, mark) && w.gap.node.length === 1 : !w.gap) return;
+  paintField([a, b], need ? { at: a, mark } : null);
+}
+function snapStep(w) { return { text: w.text, marks: w.marks, look: w.look, sel: w.sel, last: w.last }; }
+function keepStep(w, before = snapStep(w)) {
+  w.undo = [...w.undo.slice(-99), before];
+  w.redo = [];
+  w.typed = 0;
+}
+function stepText(from, to) {
+  const w = writing, step = w && !w.composing && !w.ending && w[from].pop();
+  if (!step) return;
+  w[to].push(snapStep(w));
+  if (!sameText({ v: "", ...step.look }, { v: "", ...w.look })) keepLook({ ...step.look, size: Math.round(step.look.size * w.grown) });
+  Object.assign(w, step, { stick: null, typed: 0 });
+  paintField(w.sel);
+  textChanged();
+}
+// 選んだ言葉を打ち直した時は、その言葉の見た目を引き継ぐ。混ざっていた所は全体の見た目に戻す。
+function commonMark(marks) {
+  const first = marks[0];
+  return newMark(marks.every((m) => m?.size === first?.size) && first?.size, marks.every((m) => m?.color === first?.color) && first?.color);
+}
+// a から b の手前までを、文字 add に替える。
+function spliceText(w, a, b, add) {
+  add = withoutGap(w, add).slice(0, Math.max(0, mostLetters - (w.text.length - (b - a))));
+  if (add && /[\ud800-\udbff]$/.test(add)) add = add.slice(0, -1);
+  const mark = b > a ? commonMark(w.marks.slice(a, b)) : typedMark(w, a), at = a + add.length;
+  w.stick = { at, mark: add ? mark : w.marks[b - 1] };
+  w.text = w.text.slice(0, a) + add + w.text.slice(b);
+  w.marks = [...w.marks.slice(0, a), ...Array(add.length).fill(mark), ...w.marks.slice(b)];
+  if (!w.text) w.stick = null;
+  w.last = at;
+  w.sel = [at, at];
+}
+function replaceText(a, b, add) {
+  const w = writing;
+  if (a === b && !add) return;
+  keepStep(w);
+  spliceText(w, a, b, add);
+  paintField(w.sel);
+  textChanged();
+  tendGap();
+}
+function textChanged() {
+  const w = writing, before = textOf(w.old);
+  $("textNote").textContent = "";
+  const now = { v: w.text, ...w.look, ...partsNow(w, w.text) };
+  keepDraft(w, before ? (sameText(now, before) ? null : w.text) : w.text || null);
+  showLook();
+  placeText();
+}
+// 打たれた後の欄を読んで、変わった所を見つける。
+function takeTyped() {
+  const w = writing, from = w.start, now = fieldTexts(w).map((t) => t.text).join("");
+  if (!from) return;
+  const { text: old, sel: [a, b] } = from, at = pickedNow(w)?.[1] ?? now.length, less = old.length - now.length;
+  Object.assign(w, { text: old, marks: from.marks, stick: from.stick });
+  if (now === old) {
+    w.sel = [at, at];
+    return;
+  }
+  // 消しただけの時は、カーソルの所から消えた。同じ文字が並んでいても、場所を間違えない。
+  if (less > 0 && old.slice(0, at) + old.slice(at + less) === now) spliceText(w, at, at + less, "");
+  else {
+    let head = 0, tail = 0;
+    while (head < a && head < now.length && old[head] === now[head]) head++;
+    while (tail < old.length - Math.max(b, head) && tail < now.length - head && old[old.length - 1 - tail] === now[now.length - 1 - tail]) tail++;
+    spliceText(w, head, old.length - tail, now.slice(head, now.length - tail));
+  }
+  if (w.text === now) w.sel = [at, at];
+}
+function startTyping(w) {
+  const from = w.start = { ...snapStep(w), sel: pickedNow(w) || w.sel, stick: w.stick };
+  // 何も変わらず、打った知らせが来ない時のため。
+  setTimeout(() => { if (w.start === from && !w.composing) w.start = null; }, 0);
+}
+// 欄の見た目が、残す形と違う時だけ作り直す。変換中は触らない。
+function tidyField() {
+  const w = writing;
+  if (!w || w.composing) return;
+  const shown = [];
+  for (const { node, text } of fieldTexts(w)) {
+    const box = node.parentNode, mark = box === textField ? null : box.mark;
+    for (let i = 0; i < text.length; i++) shown.push(mark === undefined ? { size: -1 } : mark);
+  }
+  const same = fieldTexts(w).map((t) => t.text).join("") === w.text && shown.every((m, i) => sameMark(m, w.marks[i]));
+  if (!same || w.gap && !(hasGap(w) && w.gap.node.length === 1 && w.gap.at === w.sel[0])) paintField(w.sel);
+  tendGap();
+}
+function goOn() {
+  const w = writing;
+  if (!w || w.composing) return;
+  let at = Math.min(w.last, w.text.length);
+  w.stick = null;
+  while (at < w.text.length && typedMark(w, at)) at++;
+  held = null;
+  $("textSizes").hidden = true;
+  textField.focus({ preventScroll: true });
+  pickText(at);
+  tendGap();
+  showLook();
+  placeText();
+}
+// カーソルの前の、1文字・1語・1行の始まり。
+function eraseTo(w, at, type) {
+  const line = w.text.lastIndexOf("\n", at - 1) + 1, text = w.text.slice(line, at);
+  if (!text) return Math.max(0, at - 1);
+  if (/Line/.test(type)) return line;
+  if (!/Word/.test(type)) return at - letters(text).at(-1).length;
+  const words = typeof Intl.Segmenter === "function" ? [...new Intl.Segmenter("ja", { granularity: "word" }).segment(text.trimEnd())].map((v) => v.index) : [];
+  return line + (words.at(-1) ?? 0);
+}
+textField.addEventListener("beforeinput", (e) => {
+  const w = writing, type = e.inputType || "";
+  if (!w) return;
+  held = null;
+  $("textSizes").hidden = true;
+  if (w.ending) return e.preventDefault();
+  if (w.composing || e.isComposing || /Composition/.test(type)) return;
+  const [a, b] = w.sel = pickedNow(w) || w.sel, own = (work) => {
+    e.preventDefault();
+    work?.();
+  };
+  if (type === "historyUndo") return own(() => stepText("undo", "redo"));
+  if (type === "historyRedo") return own(() => stepText("redo", "undo"));
+  if (/^insert(Paragraph|LineBreak)$/.test(type)) return own(() => replaceText(a, b, "\n"));
+  if (/^format|^insertFrom(Paste|Drop|Yank)|^deleteBy(Drag|Cut)/.test(type)) return own();
+  if (type === "insertText" && e.data && (e.data.includes("\n") || w.text.length - (b - a) + e.data.length > mostLetters)) return own(() => replaceText(a, b, e.data));
+  if (/^delete.*Backward$/.test(type) && a === b && w.gap) return own(() => a && replaceText(eraseTo(w, a, type), a, ""));
+  startTyping(w);
+});
+textField.addEventListener("compositionstart", () => {
+  const w = writing;
+  if (!w) return;
+  w.composing = true;
+  startTyping(w);
+});
+textField.addEventListener("compositionend", () => {
+  const w = writing;
+  if (!w) return;
+  takeTyped();
+  w.composing = false;
+  if (w.start && w.start.text !== w.text) keepStep(w, w.start);
+  w.start = null;
+  textChanged();
+  setTimeout(tidyField, 0);
+});
+textField.oninput = () => {
+  const w = writing;
+  if (!w) return;
+  if (!w.start) startTyping(w);
+  const before = w.start;
+  takeTyped();
+  if (!w.composing) {
+    // 続けて打った分は、1回の取り消しでまとめて戻す。
+    const time = Date.now();
+    if (before.text !== w.text && time - w.typed > 900) keepStep(w, before);
+    w.typed = time;
+    w.start = null;
+    tidyField();
+  }
+  textChanged();
+};
+document.addEventListener("selectionchange", () => {
+  const w = writing;
+  if (!w || w.composing || w.start) return;
+  const now = pickedNow(w);
+  if (!now) return;
+  if (now[0] !== w.sel[0] || now[1] !== w.sel[1]) {
+    w.sel = now;
+    w.typed = 0;
+    if (now[0] !== now[1] || w.stick?.at !== now[0]) w.stick = null;
+    if (!held) showLook();
+  }
+  // 続けて触れて言葉を選ぶ間は、欄を作り直さない。
+  clearTimeout(gapTimer);
+  gapTimer = setTimeout(tendGap, 350);
+});
+textField.addEventListener("touchstart", () => { fieldTouched = true; held = null; }, { passive: true });
+for (const type of ["touchend", "touchcancel"]) textField.addEventListener(type, () => {
+  fieldTouched = false;
+  clearTimeout(gapTimer);
+  gapTimer = setTimeout(tendGap, 350);
+}, { passive: true });
+textField.onpaste = (e) => {
+  e.preventDefault();
+  const w = writing;
+  if (!w || w.composing || w.ending) return;
+  const text = e.clipboardData.getData("text/plain").replace(/\r\n?/g, "\n");
+  if (text) replaceText(...(pickedNow(w) || w.sel), text);
+};
+textField.oncopy = textField.oncut = (e) => {
+  const w = writing, [a, b] = w && pickedNow(w) || [0, 0];
+  if (a === b || w.composing) return;
+  e.preventDefault();
+  e.clipboardData.setData("text/plain", w.text.slice(a, b));
+  if (e.type === "cut" && !w.ending) replaceText(a, b, "");
+};
+textField.ondragstart = textField.ondrop = (e) => e.preventDefault();
+textField.onkeydown = (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
+  held = null;
+  if (e.key === "Escape" || e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+    e.preventDefault();
+    endText();
+  } else if ((e.metaKey || e.ctrlKey) && !e.altKey && /^[zy]$/i.test(e.key)) {
+    e.preventDefault();
+    e.shiftKey || /y/i.test(e.key) ? stepText("redo", "undo") : stepText("undo", "redo");
+  }
+};
+// 文字だけを読む・入れる口。
+Object.defineProperty(textField, "value", {
+  get: () => writing?.text ?? "",
+  set: (v) => { if (writing) replaceText(0, writing.text.length, String(v)); },
+});
 function textAt([a, b]) {
   for (let i = page.items.length - 1; i >= 0; i--) {
     const s = page.items[i];
@@ -6512,14 +6893,14 @@ function placeText() {
   const { size, color, font } = w.look, k = scale * w.grown, layer = $("editor");
   const most = textMost(w);
   Object.assign(textField.style, { fontFamily: textFamily(font), fontSize: size + "px", lineHeight: textHigh(size) + "px", color,
-    padding: textPad(size) + "px", width: most + textPad(size) * 2 + "px", height: "0px" });
-  const high = Math.max(textHigh(size) + textPad(size) * 2, textField.scrollHeight);
+    padding: textPad(size) + "px", width: most + textPad(size) * 2 + "px" });
+  const high = Math.max(textHigh(size) + textPad(size) * 2, textField.offsetHeight);
   const left = desk.offsetLeft + x + w.x * scale, top = desk.offsetTop + y + w.y * scale, bottom = top + high * k;
-  Object.assign(textField.style, { height: high + "px", transform: "translate(" + left + "px," + top + "px) scale(" + k + ")" });
+  Object.assign(textField.style, { transform: "translate(" + left + "px," + top + "px) scale(" + k + ")" });
   // 画面のキーボードに隠れる時は、編集画面ごと上げる。見た目の帯は、いつも見えている所に置く。
   const v = window.visualViewport, from = (v?.offsetTop || 0) / unit, to = from + (v?.height || innerHeight) / unit;
   const barHigh = textBar.offsetHeight, desired = Math.max(from, desk.offsetTop) + 6;
-  const room = to - 10 - (from + barHigh + 16), atEnd = textField.selectionEnd === textField.value.length;
+  const room = to - 10 - (from + barHigh + 16), atEnd = w.sel[1] === w.text.length;
   let up = Math.max(0, bottom - (to - 10));
   if (up && high * k > room && !atEnd) up = Math.max(0, top - (from + barHigh + 16));
   layer.style.transform = up ? "translateY(" + -up + "px)" : "";
@@ -6528,50 +6909,111 @@ function placeText() {
   if (hides && bottom - up + 10 + barHigh < to - 4) at = bottom - up + 10;
   textBar.style.top = at + up + "px";
 }
+// 大きさと色が効く所。選んだ所があればそこだけ、無ければ全体（先に変えた所は除く）。
+function lookScope() {
+  const w = writing, [a, b] = held || w.sel, some = a !== b;
+  return { a, b, some, all: some && !w.text.slice(0, a).trim() && !w.text.slice(b).trim() };
+}
 function showLook() {
-  const { look } = writing, now = Math.round(pointsOf(writing) * 2) / 2, sizes = $("textSize");
-  $("textFace").value = look.font || "gothic";
-  const all = [...new Set([...textPoints, now])].sort((a, b) => a - b);
-  sizes.replaceChildren(...all.map((n) => new Option(n + " pt", n)));
-  sizes.value = now;
-  $("textLess").disabled = now <= all[0];
-  $("textMore").disabled = now >= all.at(-1);
-  for (const b of $("textInks").children) b.setAttribute("aria-pressed", String(b.value === look.color));
-  placeText();
+  const w = writing, { a, b, some } = lookScope(), near = (size) => Math.round(size * w.grown / perPoint * 2) / 2;
+  const marks = some ? w.marks.slice(a, b) : [null];
+  const sizes = [...new Set(marks.map((m) => near(m?.size || w.look.size)))], colors = new Set(marks.map((m) => m?.color || w.look.color));
+  const now = sizes.length === 1 ? sizes[0] : 0, all = [...new Set([...textPoints, ...(now ? [now] : [])])].sort((a, b) => a - b);
+  $("textFace").value = w.look.font || "gothic";
+  $("textSize").value = now || "";
+  $("textSize").textContent = now ? now + " pt" : "混在";
+  $("textSize").setAttribute("aria-label", "文字の大きさ " + $("textSize").textContent);
+  $("textSize").setAttribute("aria-expanded", String(!$("textSizes").hidden));
+  if (!$("textSizes").hidden) $("textSizes").replaceChildren(...all.map((n) => {
+    const b = document.createElement("button");
+    b.value = b.textContent = n;
+    b.setAttribute("aria-label", n + "ポイント");
+    b.setAttribute("aria-pressed", String(n === now));
+    return b;
+  }));
+  $("textLess").disabled = Math.max(...sizes) <= textPoints[0];
+  $("textMore").disabled = Math.min(...sizes) >= textPoints.at(-1);
+  for (const b of $("textInks").children) b.setAttribute("aria-pressed", String(colors.size === 1 && colors.has(b.value)));
+  $("textGo").disabled = !some && !typedMark(w, w.sel[0]);
+  showSteps();
 }
-function changeLook(change) {
-  if (!writing || writing.ending) return;
-  writing.look = textLooks({ ...writing.look, ...change });
-  keepLook({ ...writing.look, size: Math.round(writing.look.size * writing.grown) });
-  if (textField.value.trim()) keepDraft(writing, textField.value);
-  $("textNote").textContent = "";
-  showLook();
+// size と color は選んだ所だけに、font はいつも全体に効く。size は、今の大きさから次の大きさを決める関数でもよい。
+function changeLook({ size, color, font }) {
+  const w = writing;
+  if (!w || w.ending) return;
+  const { a, b, some, all } = lookScope(), next = (now) => (typeof size === "function" ? size(now) : size || now);
+  if (w.composing && some) return;
+  if (!w.composing) keepStep(w);
+  if (font || !some || all) {
+    w.look = textLooks({ ...w.look, ...(font ? { font } : {}), ...(color ? { color } : {}), size: next(w.look.size) });
+    keepLook({ ...w.look, size: Math.round(w.look.size * w.grown) });
+  }
+  if (some && !font) w.marks = w.marks.map((m, i) => {
+    if (i < a || i >= b) return m;
+    const big = size ? next(m?.size || (all ? 0 : w.look.size)) : m?.size, ink = color || m?.color;
+    return newMark(all && !m?.size ? 0 : big !== w.look.size && big, ink !== w.look.color && ink);
+  });
+  held = null;
+  // 変換中は、欄の中身に触らず、全体の見た目だけを替える。
+  if (w.composing) {
+    if (w.start) w.start.look = w.look;
+    return textChanged();
+  }
+  w.stick = null;
+  paintField([a, b]);
+  textChanged();
   textField.focus({ preventScroll: true });
+  pickText(a, b);
 }
-const changePoints = (n) => changeLook({ size: Math.round(n * perPoint / writing.grown * 100) / 100 });
+const pixels = (n) => Math.round(n * perPoint / writing.grown * 100) / 100, pointsAt = (size) => size * writing.grown / perPoint;
+const changePoints = (n) => changeLook({ size: pixels(n) });
 $("textFace").onchange = (e) => changeLook({ font: e.target.value });
-$("textSize").onchange = (e) => changePoints(+e.target.value);
-$("textLess").onclick = () => changePoints(textPoints.findLast?.((n) => n < pointsOf(writing) - 0.3) ?? [...textPoints].reverse().find((n) => n < pointsOf(writing) - 0.3) ?? textPoints[0]);
-$("textMore").onclick = () => changePoints(textPoints.find((n) => n > pointsOf(writing) + 0.3) ?? textPoints.at(-1));
+$("textSize").onclick = () => {
+  $("textSizes").hidden = !$("textSizes").hidden;
+  showLook();
+  placeText();
+};
+$("textSizes").onclick = (e) => { if (e.target.value) changePoints(+e.target.value); };
+$("textLess").onclick = () => changeLook({ size: (now) => pixels([...textPoints].reverse().find((n) => n < pointsAt(now) - 0.3) ?? textPoints[0]) });
+$("textMore").onclick = () => changeLook({ size: (now) => pixels(textPoints.find((n) => n > pointsAt(now) + 0.3) ?? textPoints.at(-1)) });
+$("textGo").onclick = goOn;
 $("textDone").onclick = () => endText();
 // 帯のボタンを押しても、キーボードを閉じない。
 textBar.onmousedown = (e) => { if (e.target.closest("button")) e.preventDefault(); };
-textField.oninput = () => {
-  if (!writing) return;
-  $("textNote").textContent = "";
-  const before = textOf(writing.old);
-  keepDraft(writing, textField.value === (before?.v ?? "") ? null : textField.value);
-  placeText();
-};
-textField.onkeydown = (e) => {
-  if (e.isComposing || e.keyCode === 229) return;
-  if (e.key === "Escape" || e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-    e.preventDefault();
-    endText();
-  }
-};
+// iPadでは、帯に触れると、押したことが届く前に選んだ範囲が消える。触れた時に覚え、離した時に戻してから押したことにする。
+textBar.addEventListener("touchstart", () => { if (writing) held = [...writing.sel]; }, { passive: true });
+textBar.addEventListener("touchcancel", () => { held = null; }, { passive: true });
+textBar.addEventListener("touchend", (e) => {
+  const b = e.target.closest("button"), t = e.changedTouches[0];
+  if (!b || !writing || !held) return;
+  e.preventDefault();
+  const r = b.getBoundingClientRect();
+  if (!b.disabled && t.clientX >= r.left && t.clientX <= r.right && t.clientY >= r.top && t.clientY <= r.bottom) {
+    if (!writing.composing) pickText(...held);
+    b.click();
+  } else if (!writing.composing) pickText(...held);
+  held = null;
+}, { passive: false });
 // 欄の外に触れたら確定する。道具やボタンの上だった時は、保存してからそれを押したことにする。引いた時は、確定だけ。
 let pressedAt = null;
+// 右上の「取り消す」「やり直す」の上なら、確定せずに、打っている文字を1つ戻す・やり直す。範囲もキーボードもそのまま。
+const stepUnder = (e) => (writing && e.target === textLayer ? steps.findIndex((b) => {
+  const r = b.getBoundingClientRect();
+  return r.width && e.x >= r.left && e.x <= r.right && e.y >= r.top && e.y <= r.bottom;
+}) : -1);
+const stepPress = (i) => (i ? stepText("redo", "undo") : stepText("undo", "redo"));
+textLayer.addEventListener("touchend", (e) => {
+  const t = e.changedTouches[0], i = stepUnder({ target: e.target, x: t.clientX, y: t.clientY });
+  if (i < 0) return;
+  e.preventDefault();
+  if (stepFrom === i) stepPress(i);
+}, { passive: false });
+let stepFrom = -1;
+textLayer.addEventListener("touchstart", (e) => {
+  const t = e.changedTouches[0];
+  stepFrom = stepUnder({ target: e.target, x: t.clientX, y: t.clientY });
+}, { passive: true });
+textLayer.onmousedown = (e) => { if (stepUnder(e) >= 0) e.preventDefault(); };
 textLayer.onpointerdown = (e) => { pressedAt = e.target === textLayer ? [e.clientX, e.clientY] : null; };
 textLayer.onpointerup = (e) => {
   if (pressedAt && Math.hypot(e.clientX - pressedAt[0], e.clientY - pressedAt[1]) > 12 * unit) endText();
@@ -6579,7 +7021,8 @@ textLayer.onpointerup = (e) => {
 };
 textLayer.onclick = async (e) => {
   if (e.target !== textLayer || !writing) return;
-  const { clientX, clientY } = e;
+  const { clientX, clientY } = e, step = stepUnder(e);
+  if (step >= 0) return stepPress(step);
   if (await endText()) {
     const button = document.elementFromPoint(clientX, clientY)?.closest("button");
     if (button && $("editor").contains(button) && !desk.contains(button) && !button.disabled) button.click();
@@ -6590,9 +7033,14 @@ function closeText() {
   const back = writing?.back;
   writing = null;
   textLayer.hidden = true;
+  showSteps();
   $("editor").style.transform = "";
+  held = null;
+  clearTimeout(gapTimer);
+  $("textSizes").hidden = true;
   textField.blur();
-  textField.value = "";
+  getSelection()?.removeAllRanges();
+  textField.replaceChildren();
   setTimeout(settle, 60);
   // ペンなどから文字を直した後は、その道具に戻す。続けて書いた線が、文字の欄に変わらないようにする。
   if (back && tool === "text") {
@@ -6611,25 +7059,26 @@ function beginText(old, at, draft = null) {
   setGroup();
   clear(preview);
   const before = textOf(old), look = textLooks(draft || before || textLook), grown = before ? old.w / before.w : 1;
-  const w = writing = { book: book.id, page: pageKey(), version, old: before ? old : null, look, grown, from: look.size, fixed: 0, draft, back, x: 0, y: 0 };
+  const w = writing = { book: book.id, page: pageKey(), version, old: before ? old : null, look, grown, from: look.size, fixed: 0, draft, back, x: 0, y: 0, ...newField(draft?.v ?? before?.v ?? "", draft ? cleanParts(draft.parts, draft.v, look) : before?.parts) };
   if (before) {
     Object.assign(w, { x: old.x, y: old.y, from: before.size });
     const most = before.w - textPad(before.size) * 2 + 1;
-    if (textLines(before, most).length > before.v.split("\n").length) w.fixed = most;
+    if (textRows(before, most).length > before.v.split("\n").length) w.fixed = most;
   } else {
     const pad = textPad(look.size);
     const [a, b] = draft ? [draft.x, draft.y] : [at[0] - pad, at[1] - pad - textHigh(look.size) / 2];
     w.x = Math.max(0, Math.min(a, W - look.size * 6 - pad * 2));
     w.y = Math.max(0, Math.min(b, H - textHigh(look.size) - pad * 2));
   }
-  textField.value = draft?.v ?? before?.v ?? "";
   $("textNote").textContent = draft ? "打ちかけの文字が残っていました。" : "";
   textLayer.hidden = false;
   if (w.old) draw();
   // iPadのキーボードは、触れた時の処理の中で選んだ時だけ出る。
+  paintField(w.sel);
   textField.focus({ preventScroll: true });
-  textField.setSelectionRange(textField.value.length, textField.value.length);
+  pickText(...w.sel);
   showLook();
+  placeText();
 }
 // ペンや指で、文字の道具のまま紙に触れた時。
 function tapText(at) {
@@ -6657,7 +7106,7 @@ function endText() {
   });
 }
 async function finishText(w) {
-  const { old, look } = w, before = textOf(old), v = textField.value.replace(/\s+$/, "");
+  const { old, look } = w, before = textOf(old), v = w.text.replace(/\s+$/, "");
   const done = () => {
     keepDraft(w);
     closeText();
@@ -6673,11 +7122,11 @@ async function finishText(w) {
     savePage();
     return true;
   }
-  const answer = { v, ...look };
-  if (before && v === before.v && look.size === before.size && look.color === before.color && look.font === before.font) return done();
+  const answer = { v, ...look, ...partsNow(w, v) };
+  if (before && sameText(answer, before)) return done();
   if (!canUseClipboard() || w.version !== version) return false;
   const most = textMost(w);
-  keepDraft(w, textField.value);
+  keepDraft(w, w.text);
   inserting = true;
   $("editor").inert = true;
   try {
@@ -6704,6 +7153,7 @@ async function finishText(w) {
     if (writing === w) {
       placeText();
       textField.focus({ preventScroll: true });
+      pickText(...w.sel);
     }
   }
 }
@@ -7834,7 +8284,7 @@ async function exportCurrent(asPDF) {
     const options = { ...exportOptions(), current: doc };
     const name = filename(snapshot.title);
     if (asPDF) {
-      const { portablePDF } = await import("./portable.js?v=ink43");
+      const { portablePDF } = await import("./portable.js?v=ink44");
       const file = await portablePDF(snapshot, readFile, {
         ...options,
         onPage: (n, total) => options.progress(1, 1, n, total),
@@ -7885,7 +8335,7 @@ async function exportPages(list, images) {
     const snapshot = structuredClone({ ...book, pages: list.map((i) => book.pages[i]) });
     const options = { ...exportOptions(), current: doc,
       onPage: (n, total) => (notice.textContent = n + " / " + total + " ページを準備中…") };
-    const { portablePDF, portableImages } = await import("./portable.js?v=ink43");
+    const { portablePDF, portableImages } = await import("./portable.js?v=ink44");
     const title = filename(snapshot.title), ranges = pageRanges(list);
     const name = title + "（" + (ranges.length > 24 ? list.length + "ページ分" : ranges + "ページ") + "）";
     if (!images) return await savePDF(await portablePDF(snapshot, readFile, options), name + ".pdf");
