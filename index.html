@@ -12,7 +12,7 @@
     href="icon.png"
   /><meta name="apple-mobile-web-app-title" content="Sora Notes" />
   <link rel="icon" href="cover.svg" /><title>Sora Notes</title
-  ><link rel="stylesheet" href="style.css?v=ink42" />
+  ><link rel="stylesheet" href="style.css?v=ink43" />
   <body>
     <dialog id="progress">
       <p id="notice"></p>
@@ -22,8 +22,8 @@
     <section id="home">
       <header>
         <b class="brand"><i data-lucide="feather"></i>Sora Notes</b
-        ><span class="grow"></span><i data-lucide="lock-keyhole"></i
-        ><span class="local">この端末に保存</span
+        ><span class="grow"></span
+        ><button id="look" title="画面の色を替える"><i data-lucide="palette"></i><span></span></button
         ><button id="backupAll"><i data-lucide="archive"></i>一括保存</button
         ><button id="restore" title="ZIPバックアップを復元">
           <i data-lucide="archive-restore"></i>ZIP復元
@@ -42,7 +42,7 @@
         <div id="libraryInfo" role="status">読み込み中…</div>
         <div class="rescue">
           <button id="retryLibrary" hidden>再読み込み</button
-          ><a href="./check-notes.html">保存状況の確認・救出</a><span>版 2026-12-30 6e434dd</span><span id="room"></span>
+          ><a href="./check-notes.html">保存状況の確認・救出</a><span>版 2026-12-30 edb6ce1</span><span id="room"></span>
         </div>
         <div id="backupStatus" hidden>
           <span id="backupMessage" role="status"></span>
@@ -137,16 +137,16 @@
         ><button id="add"><i data-lucide="file-plus-2"></i>ページ追加</button
         ><button id="paperSettings" aria-haspopup="dialog">台紙</button
         ><button id="fit">100%</button>
-        <button id="inspectInk" aria-haspopup="dialog">入力確認</button>
       </footer>
     </section>
-    <dialog id="inkDialog" aria-labelledby="inkTitle">
-      <h2 id="inkTitle">入力確認</h2>
-      <p id="inkStats" style="white-space:pre-line;line-height:1.7"></p>
-      <p>同じ接触が両方の通知に出ることがあります。手の接触も含むため、通知数は合計しません。</p>
-      <p>ページ内の画数は現在の内容です。保存後に開き直して比べられます。</p>
-      <button id="resetInk">計測をゼロに戻す</button>
-      <button class="primary" id="closeInk">閉じる</button>
+    <dialog id="moreMenu" aria-label="その他">
+      <h2>書き出す</h2>
+      <div id="exports"></div>
+      <div id="swipeRow">ページの送り方</div>
+      <div>
+        画面の色
+        <span id="looks" role="group" aria-label="画面の色"><button data-look="white">白</button><button data-look="paper">紙</button></span>
+      </div>
     </dialog>
     <dialog id="overviewDialog" aria-labelledby="overviewTitle">
       <div class="line">
@@ -255,6 +255,6 @@
     </dialog>
     <input type="file" id="file" hidden />
     <script src="icons.js"></script>
-    <script src="app.js?v=ink42" type="module"></script>
+    <script src="app.js?v=ink43" type="module"></script>
   </body>
 </html>
