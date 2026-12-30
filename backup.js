@@ -108,7 +108,7 @@ async function archive(books, read, options, partial) {
       if (options.preview) {
         const drawn = [];
         try {
-          const { portablePDF } = await import("./portable.js?v=ink40");
+          const { portablePDF } = await import("./portable.js?v=ink41");
           const pdf = await portablePDF(
             book,
             (id) => (additions.get(id) || assets.get(id) || joined.get(id) || extras.get(id)).blob,

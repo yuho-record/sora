@@ -14,7 +14,7 @@ function show(db,b){
  btn.onclick=async()=>{
   btn.disabled=true
   try{
-   const {pack}=await import("./backup.js?v=ink40")
+   const {pack}=await import("./backup.js?v=ink41")
    const file=await pack([b],id=>read(db,"files",id))
    const a=document.createElement("a")
    a.href=URL.createObjectURL(file);a.download="Sora-recovery.zip";a.textContent="ファイルに保存（.zip）"

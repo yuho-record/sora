@@ -1,4 +1,4 @@
-import { strokePaths, landing, landingView, landingWait, entryTip, batchPressure, pageSize, paperColors, paperTone, dotStep, cropOf, imageFrame, drawPhoto, tidyShape, denseLine } from "./ink.js?v=ink40";
+import { strokePaths, landing, landingView, landingWait, entryTip, batchPressure, pageSize, paperColors, paperTone, dotStep, cropOf, imageFrame, drawPhoto, tidyShape, denseLine } from "./ink.js?v=ink41";
 import { addRef, keepStamp,
   commitBook,
   commitTransfer,
@@ -7,8 +7,8 @@ import { addRef, keepStamp,
   listBooks,
   editions,
   matchesLibrary, fileBooks, bin, purgeBooks, copyBooks,
-  historyOf, historyFiles, forgetHistory, clearHistory, openPast } from "./storage.js?v=ink40";
-const backup = () => import("./backup.js?v=ink40");
+  historyOf, historyFiles, forgetHistory, clearHistory, openPast } from "./storage.js?v=ink41";
+const backup = () => import("./backup.js?v=ink41");
 const $ = (id) => document.getElementById(id);
 // 2画面の時は、使っている側の面を指す。
 let desk = $("desk"),
@@ -960,7 +960,7 @@ async function bookPDF(b, quiet = false, first = null, read = (id) => db("files"
   let closed = false;
   async function part(num) {
     const own = parts.find((v) => num > v.at);
-    own.doc ??= read(own.id).then((file) => pdf(file, true));
+    own.doc ??= (async () => pdf(await read(own.id), true))();
     try { return { d: await own.doc, at: own.at }; }
     catch (error) {
       own.doc = null;
@@ -6269,12 +6269,12 @@ function wrapText(c, value, most) {
   }
   return lines;
 }
-async function drawText({ v, size, color }) {
+async function drawText({ v, size, color }, most = W * 0.8) {
   const canvas = document.createElement("canvas"), pad = Math.ceil(size * 0.2), high = Math.round(size * 1.5);
   try {
     let c = canvas.getContext("2d");
     c.font = textFont(size);
-    const lines = wrapText(c, v, W * 0.8);
+    const lines = wrapText(c, v, most);
     const w = Math.ceil(Math.max(size, ...lines.map((s) => c.measureText(s).width))) + pad * 2, h = lines.length * high + pad * 2;
     // 拡大してもにじまないよう2倍で描く。大きい時は、古いiPadで描ける大きさに抑える。
     const k = Math.min(2, Math.sqrt(12e6 / (w * h)));
@@ -6368,13 +6368,15 @@ async function writeText(old = null) {
   $("editor").inert = true;
   try {
     if (!(await writer.flush()) || writer.dirty || v !== version) throw Error();
-    const { blob, w, h } = await drawText(answer), img = await loadImage(blob);
-    if (!img || v !== version) throw Error();
     // 大きさを変えてあった時は、その倍率のまま直す。
-    const k = before ? old.w / before.w : 1, within = (at, size, most) => Math.max(0, Math.min(at, most - size));
+    const grown = before ? old.w / before.w : 1;
+    const { blob, w, h } = await drawText(answer, W * 0.8 / Math.max(1, grown)), img = await loadImage(blob);
+    if (!img || v !== version) throw Error();
+    // 紙より大きくなる時は、紙に入る大きさにする。端に置いた文字が長くなっても、紙の中に収める。
+    const k = Math.min(grown, W / w, H / h), within = (at, size, most) => Math.max(0, Math.min(at, most - size));
     const { crop, ...rest } = old || {};
     await placeImage({ ...rest, id: uid(), w: w * k, h: h * k,
-      x: old ? old.x : within(seen[0] - w / 2, w, W), y: old ? old.y : within(seen[1] - h / 2, h, H),
+      x: within(old ? old.x : seen[0] - w * k / 2, w * k, W), y: within(old ? old.y : seen[1] - h * k / 2, h * k, H),
       text: { ...answer, w } }, img, blob, old);
   } catch {
     makeRoom();
@@ -7498,7 +7500,7 @@ async function exportCurrent(asPDF) {
     const options = { ...exportOptions(), current: doc };
     const name = filename(snapshot.title);
     if (asPDF) {
-      const { portablePDF } = await import("./portable.js?v=ink40");
+      const { portablePDF } = await import("./portable.js?v=ink41");
       const file = await portablePDF(snapshot, readFile, {
         ...options,
         onPage: (n, total) => options.progress(1, 1, n, total),
@@ -7549,7 +7551,7 @@ async function exportPages(list, images) {
     const snapshot = structuredClone({ ...book, pages: list.map((i) => book.pages[i]) });
     const options = { ...exportOptions(), current: doc,
       onPage: (n, total) => (notice.textContent = n + " / " + total + " ページを準備中…") };
-    const { portablePDF, portableImages } = await import("./portable.js?v=ink40");
+    const { portablePDF, portableImages } = await import("./portable.js?v=ink41");
     const title = filename(snapshot.title), ranges = pageRanges(list);
     const name = title + "（" + (ranges.length > 24 ? list.length + "ページ分" : ranges + "ページ") + "）";
     if (!images) return await savePDF(await portablePDF(snapshot, readFile, options), name + ".pdf");
