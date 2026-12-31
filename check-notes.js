@@ -25,7 +25,7 @@ function show(db,b){
  btn.onclick=async()=>{
   btn.disabled=true
   try{
-   const {pack}=await import("./backup.js?v=ink44")
+   const {pack}=await import("./backup.js?v=ink45")
    const lost=new Set(),papers=new Set([b.pdf,...(b.more||[]).map(m=>m.id)])
    const file=await pack([b],async id=>{
     const kept=await read(db,"files",id).catch(()=>null)
@@ -68,3 +68,10 @@ try{
   }catch{fail()}
  }
 }catch{fail()}
+// 画面の幅が変わった記録。右が白くなった時に、何の後だったかを見るため。
+try{
+  const kept=JSON.parse(localStorage.getItem("sora.sizes.v1"))||[],box=document.createElement("section"),head=document.createElement("strong"),text=document.createElement("div");
+  head.textContent="画面の幅の記録";text.style.cssText="white-space:pre-wrap;font-size:13px";
+  text.textContent=kept.slice(-12).reverse().map(([time,size,why,press])=>[new Date(time).toLocaleString("ja-JP"),size,why,press].join(" ／ ")).join("\n");
+  box.append(head,text);if(kept.length)document.body.append(box);
+}catch{}

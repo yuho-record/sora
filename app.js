@@ -1,5 +1,6 @@
-import { strokePaths, landing, landingView, landingWait, entryTip, batchPressure, pageSize, paperColors, paperTone, dotStep, cropOf, imageFrame, drawPhoto, tidyShape, denseLine } from "./ink.js?v=ink44";
+import { strokePaths, landing, landingView, landingWait, entryTip, batchPressure, pageSize, paperColors, paperTone, dotStep, cropOf, imageFrame, drawPhoto, tidyShape, denseLine } from "./ink.js?v=ink45";
 import { addRef, keepStamp,
+  moveStamp,
   commitBook,
   commitTransfer,
   coverReader,
@@ -7,8 +8,8 @@ import { addRef, keepStamp,
   listBooks,
   editions,
   matchesLibrary, fileBooks, bin, purgeBooks, copyBooks,
-  historyOf, historyFiles, forgetHistory, clearHistory, openPast } from "./storage.js?v=ink44";
-const backup = () => import("./backup.js?v=ink44");
+  historyOf, historyFiles, forgetHistory, clearHistory, openPast } from "./storage.js?v=ink45";
+const backup = () => import("./backup.js?v=ink45");
 const $ = (id) => document.getElementById(id);
 // 2画面の時は、使っている側の面を指す。
 let desk = $("desk"),
@@ -31,7 +32,7 @@ function switchLook(name) {
 {
   let kept;
   try { kept = localStorage.getItem(lookKey); } catch {}
-  applyLook(kept === "paper" ? "paper" : "white");
+  applyLook(kept === "white" ? "white" : "paper");
 }
 for (const b of $("looks").children) b.onclick = () => switchLook(b.dataset.look);
 $("look").onclick = () => switchLook(document.documentElement.dataset.look === "paper" ? "white" : "paper");
@@ -39,9 +40,21 @@ $("look").onclick = () => switchLook(document.documentElement.dataset.look === "
 // 見た目を変えずに、届く座標の刻みが1/4になる。1/4が効かなければ1/2を試す。unit はページの1pxに対する見た目の倍率。
 // 効かない端末では元の表示に戻す。26.2以降のSafariは小数を渡すので使わない。
 let unit = 1, textAdjust = "";
+// ホーム画面のアイコンから開いているか。
+const alone = () => matchMedia("(display-mode: standalone)").matches;
+const textWayKey = "sora.text.v1";
 const safari = /Version\/(\d+)\.(\d+)/.exec(navigator.userAgent);
 const oldPad = /^Apple/.test(navigator.vendor) && navigator.maxTouchPoints > 1 &&
   !(safari && +safari[1] + safari[2] / 100 >= 26.02);
+// WebKitは倍率や幅の指定を替えた後、中身の幅を前の値のまま残すことがある（枠は1180でも、中は688のまま等）。全体を並べ直させる。
+function relay() {
+  if (document.activeElement?.matches("input,textarea,#textField")) return;
+  const at = $("home").scrollTop;
+  document.body.style.display = "none";
+  document.body.offsetWidth;
+  document.body.style.display = "";
+  $("home").scrollTop = at;
+}
 function finerInput() {
   const root = document.documentElement, meta = document.querySelector("meta[name=viewport]");
   if (!oldPad || innerWidth <= 720) return;
@@ -58,10 +71,19 @@ function finerInput() {
     return texts.map(width => width / box);
   }
   const right = textWidths();
+  // 前に合った方から試す。ホーム画面から開いた時は「auto」が合う。
+  const ways = ["100%", "auto"];
+  let known = alone() ? "auto" : "";
+  try { known = localStorage.getItem(textWayKey) || known; } catch {}
+  if (known === "auto") ways.reverse();
+  textAdjust = ways[0];
+  // 文字の大きさが決まるまでは見せない。小さい文字が一瞬出るのを防ぐ。長くても1.8秒で必ず見せる。
+  const reveal = () => { delete root.dataset.sizing; };
+  setTimeout(reveal, 1800);
   // 古いWebKitは、ホーム画面から開いた時だけ「100%」の指定で拡大を掛け忘れ、文字が1/4になる。
   // Safariで開いた時は、指定が無いと文字を勝手に大きくする。開き方を推し量らず、測って合う方を使う。
   function fitText() {
-    return ["100%", "auto"].some(value => {
+    return [textAdjust, ...ways.filter(value => value !== textAdjust)].some(value => {
       textAdjust = value;
       measure();
       return textWidths().every((width, i) => Math.abs(width / right[i] - 1) < .08);
@@ -70,30 +92,63 @@ function finerInput() {
   function measure() {
     // 画面に対する割合の単位は、倍率のかけ方がブラウザの版で違う。実際の寸法で置き換える。
     const w = innerWidth / unit / 100, h = innerHeight / unit / 100;
-    sizes.textContent = `html{-webkit-text-size-adjust:${textAdjust}}main{padding:16px 5% ${5 * h}px}
+    sizes.textContent = `html{-webkit-text-size-adjust:${textAdjust}}main{padding:16px 24px ${5 * h}px}
       dialog{max-height:${92 * h}px}#lassoMenu{max-width:${100 * w - 24}px}
       #overviewDialog,#trashDialog{width:${Math.min(920, 94 * w)}px;height:${Math.min(840, 88 * h)}px}
       #modal:has(#paperOptions:not([hidden])){width:${Math.min(438, 95 * w)}px;max-height:${94 * h}px}
       #tools{--part:${100 * w > 800 ? 9 : 0}px}`;
   }
   function restore() {
+    reveal();
     if (unit === 1) return;
     finish();
     unit = 1;
     textAdjust = "";
-    removeEventListener("resize", check);
+    clearTimeout(turning);
+    removeEventListener("resize", turned);
     sizes.remove();
     root.style.zoom = "";
     meta.content = normal;
+    loose = "";
+    relay();
+    // 幅の指定は少し後から効く。
+    setTimeout(relay, 150);
     if (ready) layout();
   }
   // 倍率の変更の直後は、ブラウザの計算が遅れることがある。合わなければ1秒まで測り直す。
-  let again = 0, missed = 0;
+  let again = 0, missed = 0, fits = 0, turning = 0, spread = 0;
+  const shrink = () => {
+    const s = 1 / unit;
+    return `initial-scale=${s},minimum-scale=${s},maximum-scale=${s},user-scalable=no`;
+  };
+  // 向きを変えている途中は、幅が前の向きや元の倍率のまま届く。落ち着くまで、倍率を戻すかは決めない。
+  function turned() {
+    clearTimeout(turning);
+    if (unit !== 1 && innerWidth / unit > 720) measure();
+    turning = setTimeout(check, 350);
+  }
   function check() {
     clearTimeout(again);
     if (unit === 1) return;
-    if (innerWidth / unit <= 720) return restore();
-    if (fitText()) return missed = 0;
+    if (innerWidth / unit <= 720) {
+      // 回した時に縮小の指定が外れていたら、掛け直す。それでも狭ければ、本当に狭い画面。
+      if (spread++ > 1) return restore();
+      meta.content = normal;
+      again = setTimeout(() => {
+        if (unit === 1) return;
+        meta.content = shrink();
+        again = setTimeout(check, 250);
+      }, 50);
+      return;
+    }
+    spread = 0;
+    if (fitText()) {
+      // 続けて2回合ってから見せる。
+      if (++fits > 1) reveal();
+      else again = setTimeout(check, 60);
+      return missed = 0;
+    }
+    fits = 0;
     missed ||= performance.now();
     if (performance.now() - missed > 1000) restore();
     else again = setTimeout(check, 100);
@@ -102,14 +157,18 @@ function finerInput() {
   (function enlarge(times) {
     let tries = 0;
     unit = times;
+    root.dataset.sizing = "";
+    measure();
     root.style.zoom = unit;
-    const s = 1 / unit;
-    meta.content = `initial-scale=${s},minimum-scale=${s},maximum-scale=${s},user-scalable=no`;
+    meta.content = shrink();
     (function confirm() {
       if (Math.abs(innerWidth / wide - unit) < .1 * unit) {
         check();
-        addEventListener("resize", check);
+        addEventListener("resize", turned);
         for (const wait of [300, 1500]) setTimeout(check, wait);
+        setTimeout(() => {
+          if (unit !== 1 && !missed) try { localStorage.setItem(textWayKey, textAdjust); } catch {}
+        }, 2500);
         if (ready) layout();
       } else if (++tries < 20) setTimeout(confirm, 50);
       else if (unit > 2) enlarge(2);
@@ -117,6 +176,58 @@ function finerInput() {
     })();
   })(4);
 }
+// ホーム画面版は、横向きなのに縦の幅のまま描かれることがある（右の1/4が白く空く）。回していなくても起きたので、
+// 向きの変化・裏からの復帰に加えて、押した後にも確かめ、気づいたら幅の指定を掛け直す。
+// 掛け直しても戻らなければ、幅を数字で決めておき、次に向きが変わった時に外す。
+const sizeKey = "sora.sizes.v1", screenMeta = document.querySelector("meta[name=viewport]");
+let unsticking = 0, lastSize = "", lastPress = "", loose = "", mended = 0;
+// 何の後に変わったかを、この端末にだけ残す（最後の30件）。押した物の部品名と寸法だけで、ノートの中身は入れない。
+function noteSize(why, drawn) {
+  const v = window.visualViewport;
+  const now = [innerWidth / unit, innerHeight / unit, drawn, (v?.width || 0) * (v?.scale || 1), window.orientation ?? 0].map(Math.round).join(" ") + " x" + unit;
+  if (now === lastSize) return;
+  lastSize = now;
+  try {
+    const kept = JSON.parse(localStorage.getItem(sizeKey)) || [];
+    localStorage.setItem(sizeKey, JSON.stringify([...kept, [Date.now(), now, why, lastPress]].slice(-30)));
+  } catch {}
+}
+function unstick(why) {
+  clearTimeout(unsticking);
+  unsticking = setTimeout(() => {
+    // 通信の故障などでページの中身が消えた後は、測る物が無い。
+    if (document.hidden || active !== null || !document.body) return;
+    const drawn = boxOf(document.body).right, short = Math.min(screen.width, screen.height), long = Math.max(screen.width, screen.height);
+    noteSize(why, drawn);
+    const side = Math.abs(window.orientation) === 90, wrong = side ? short : long;
+    if (!alone() || loose) return;
+    if (![innerWidth / unit, drawn].some((wide) => Math.abs(wide - wrong) < 3)) return void (mended = 0);
+    const now = screenMeta.content, fixed = "width=" + (side ? long : short) * unit + "," + now.replace(/width=[^,]*,?\s*/, "");
+    screenMeta.content = fixed;
+    if (++mended > 2) {
+      loose = now;
+      setTimeout(relay, 150);
+    }
+    else setTimeout(() => {
+      if (screenMeta.content === fixed) screenMeta.content = now;
+      relay();
+      unstick("fix");
+    }, 80);
+  }, 500);
+}
+document.addEventListener("click", (e) => {
+  lastPress = e.target.closest?.("button,select,a,input")?.id || "";
+  unstick("press");
+}, true);
+for (const type of ["resize", "orientationchange", "pageshow"]) window.addEventListener(type, () => {
+  if (type === "orientationchange" && loose) {
+    screenMeta.content = loose;
+    loose = "";
+    mended = 0;
+  }
+  unstick(type);
+});
+document.addEventListener("visibilitychange", () => unstick("back"));
 // 要素の位置を見た目のpxで返す。新しいブラウザはページのpxで返すため、幅から見分ける。
 function boxOf(element) {
   const r = element.getBoundingClientRect();
@@ -221,9 +332,15 @@ async function dbOnce(link, store, key, value) {
     tx.onabort = () => reject(tx.error);
   });
 }
+// 一覧の上には、読み込み中・失敗・残りが少ない時だけ出す。普段の冊数は「バックアップ」の中。
+function tellLibrary(message, loud = false) {
+  $("libraryInfo").textContent = message;
+  $("libraryInfo").hidden = !loud && !!cards.size;
+  $("shelfTotal").textContent = message;
+}
 function libraryError(message) {
   $("backupStatus").hidden = true;
-  $("libraryInfo").textContent = message;
+  tellLibrary(message, true);
   $("retryLibrary").hidden = false;
 }
 $("retryLibrary").onclick = () => location.reload();
@@ -297,13 +414,13 @@ async function library(quick = false) {
   grid.replaceChildren();
   cards = new Map();
   shelfNote("");
-  $("libraryInfo").textContent = "読み込み中…";
+  tellLibrary("読み込み中…", true);
   $("retryLibrary").hidden = true;
   const known = quick && knownRows();
   if (known) {
     writable(true);
     showRows(known);
-    $("libraryInfo").textContent = outside(known) + "冊 ・ 確かめています…";
+    tellLibrary(outside(known) + "冊 ・ 確かめています…");
     // 先に画面へ出してから照合を始める。
     await new Promise((resolve) => setTimeout(resolve, 50));
     if (own.now) return;
@@ -333,12 +450,12 @@ async function library(quick = false) {
         failed +
         "冊を読み取れません。保存状況を確認してください。",
     );
-  else
-    $("libraryInfo").textContent = rows.length
-      ? outside(rows) + "冊 ・ この端末内に保存"
-      : "この保存場所にはまだノートがありません。";
 
   if (!known || JSON.stringify(known) !== JSON.stringify(rows)) showRows(rows);
+  if (!failed)
+    tellLibrary(rows.length
+      ? outside(rows) + "冊 ・ この端末内に保存"
+      : "この保存場所にはまだノートがありません。", !rows.length);
   showRoom();
 }
 // 使っている容量と、残りが少ない時の知らせ。残りは端末が教える目安で、写真などの分は含まないことがある。
@@ -357,9 +474,13 @@ async function showRoom() {
   const room = $("room"), { used, quota, short } = await roomLeft();
   const size = (n) => n >= 1e9 ? (n / 1e9).toFixed(1) + "GB" : Math.max(1, Math.round(n / 1e6)) + "MB";
   room.textContent = !used ? "" : short
-    ? "保存できる残りが少なくなっています（約" + size(Math.max(0, quota - used)) + "）。「一括保存」で控えを残し、要らないノートを減らしてください。"
+    ? "保存できる残りが少なくなっています（約" + size(Math.max(0, quota - used)) + "）。要らないノートを減らしてください。"
     : "使用 約" + size(used);
   room.classList.toggle("short", short);
+  if (short && used && $("retryLibrary").hidden) {
+    $("libraryInfo").textContent = room.textContent;
+    $("libraryInfo").hidden = false;
+  }
 }
 // 一覧の並び。選んだ順は、この端末の設定にだけ残す。題名順では「第2回」を「第10回」より前に置く。
 const orderKey = "sora.order.v1";
@@ -372,6 +493,23 @@ $("order").onchange = () => {
   const cardOf = new Map([...cards].map(([el, row]) => [row, el])), rows = [...cards.values()].sort((a, b) => b.time - a.time);
   $("grid").append(...inOrder(rows).map((row) => cardOf.get(row)));
 };
+// 一覧の見せ方。大・中・小・リスト。この端末の設定にだけ残す。
+const viewKey = "sora.view.v1";
+function showView(view) {
+  $("grid").dataset.view = view;
+  for (const b of $("views").children) b.setAttribute("aria-pressed", String(b.dataset.view === view));
+}
+$("views").onclick = (e) => {
+  const view = e.target.closest("button")?.dataset.view;
+  if (!view) return;
+  try { localStorage.setItem(viewKey, view); } catch {}
+  showView(view);
+};
+{
+  let view = "";
+  try { view = localStorage.getItem(viewKey); } catch {}
+  showView([...$("views").children].some((b) => b.dataset.view === view) ? view : "large");
+}
 const outside = (rows) => rows.filter((row) => row.folder !== bin).length;
 function showRows(rows) {
   const grid = $("grid"), scrolled = $("home").scrollTop;
@@ -404,6 +542,7 @@ function showRows(rows) {
     grid.append(el);
   }
   $("find").hidden = $("order").hidden = rows.length < 2;
+  $("views").hidden = !rows.length;
   if (rows.length < 2) $("find").value = "";
   chosenBooks = new Set([...chosenBooks].filter((id) => rows.some((row) => row.id === id)));
   showFolders();
@@ -507,13 +646,21 @@ function findBooks() {
     // ゴミ箱のノートは、ゴミ箱を開いた時だけ出す。
     el.hidden = !row ? words.length > 0 || sorting || shelf === bin
       : (row.folder === bin) !== (shelf === bin) ? true
-      : words.length ? !words.every((w) => text.includes(w)) : shelf !== null && (row.folder || "") !== shelf;
+      : words.length ? !words.every((w) => text.includes(w)) : shelf ? !within(row.folder, shelf) : shelf === "" && !!row.folder;
     if (!el.hidden) n++;
   }
   $("findCount").textContent = !words.length ? "" : n ? n + "冊が見つかりました" : "見つかりません";
 }
 // フォルダはノートごとの名前で表す。ノートの入っていないフォルダの名前だけは、この端末の設定に残す（ZIPには入らない）。
+// 中のフォルダは「授業 › 1学期」のように、上の名前からつなげた1つの名前で持つ。前の版では、そのままの名前のフォルダに見える。
 // shelf は見ている所。null は全部、"" はフォルダなし。
+const sep = " › ", deepest = 5;
+const leafOf = (name) => name.split(sep).at(-1);
+const parentOf = (name) => name.includes(sep) ? name.slice(0, name.lastIndexOf(sep)) : "";
+const under = (parent, leaf) => parent ? parent + sep + leaf : leaf;
+const within = (name, top) => name === top || !!name && name.startsWith(top + sep);
+const depthOf = (name) => name.split(sep).length;
+const folderName = (typed) => typed.replaceAll("›", "＞").trim().slice(0, 40);
 let cards = new Map(), shelf = null, sorting = false, chosenBooks = new Set(), naming = null, unfile = null, filing = false;
 const folderKey = "sora.folders.v1";
 function keptFolders() {
@@ -525,49 +672,84 @@ function keptFolders() {
 function keepFolders(names) {
   try { localStorage.setItem(folderKey, JSON.stringify([...new Set(names)])); } catch {}
 }
-const folderNames = () => [...new Set([...keptFolders(), ...[...cards.values()].map((row) => row.folder).filter((name) => name && name !== bin)])].sort((a, b) => a.localeCompare(b, "ja"));
+function folderNames() {
+  const names = new Set();
+  for (let name of [...keptFolders(), ...[...cards.values()].map((row) => row.folder)])
+    for (; name && name !== bin; name = parentOf(name)) names.add(name);
+  // 親のすぐ下に子が続く順。「2学期」は「10学期」より前。
+  return [...names].sort((a, b) => {
+    const x = a.split(sep), y = b.split(sep);
+    for (let i = 0; i < Math.min(x.length, y.length); i++) {
+      const d = x[i].localeCompare(y[i], "ja", { numeric: true }) || (x[i] < y[i] ? -1 : x[i] > y[i] ? 1 : 0);
+      if (d) return d;
+    }
+    return x.length - y.length;
+  });
+}
+// 中をたたんだフォルダ。この端末の設定にだけ残す。
+const shutKey = "sora.shut.v1";
+let shut = new Set();
+try { shut = new Set(JSON.parse(localStorage.getItem(shutKey)) || []); } catch {}
 function showFolders() {
   const names = folderNames(), all = [...cards.values()], rows = all.filter((row) => row.folder !== bin), binned = all.length - rows.length;
   if (shelf === bin) sorting = false;
   if (shelf && !names.includes(shelf) && !(shelf === bin && binned) || shelf === "" && !names.length) shelf = null;
-  const chip = (label, value, count) => {
-    const b = document.createElement("button");
-    b.textContent = label + " " + count;
-    b.className = "folder";
-    if (value !== null) b.dataset.into = value;
-    if (value) b.prepend(iconOf(value === bin ? "trash-2" : "folder"));
-    b.setAttribute("aria-pressed", String(shelf === value));
-    b.onclick = () => {
-      shelf = value;
-      naming = null;
-      chosenBooks.clear();
-      showFolders();
-    };
-    return b;
-  };
-  const organize = document.createElement("button");
-  organize.id = "sortBooks";
-  organize.textContent = sorting ? "完了" : "整理";
-  organize.setAttribute("aria-pressed", String(sorting));
-  organize.onclick = () => {
-    if (filing) return;
-    if (!sorting && (cutPage || awayCut)) return shelfNote("貼り付けるかカットを取り消してから分けてください。");
-    sorting = !sorting;
+  const look = (value) => {
+    shelf = value;
     naming = null;
     chosenBooks.clear();
-    shelfNote("");
     showFolders();
   };
+  const chip = (label, value, count) => {
+    const b = document.createElement("button"), text = document.createElement("span"), many = document.createElement("small");
+    text.textContent = label + " ";
+    many.textContent = count;
+    b.append(text, many);
+    b.className = "folder";
+    if (value !== null) b.dataset.into = value;
+    b.setAttribute("aria-pressed", String(shelf === value));
+    b.onclick = () => look(value);
+    return b;
+  };
+  const branches = names.filter((name) => names.some((v) => parentOf(v) === name));
+  const branch = (name) => {
+    const line = document.createElement("div"), b = chip(leafOf(name), name, rows.filter((row) => within(row.folder, name)).length);
+    line.className = "branch";
+    line.style.setProperty("--deep", depthOf(name) - 1);
+    line.append(b);
+    if (branches.includes(name)) {
+      const fold = document.createElement("button"), open = !shut.has(name);
+      fold.className = "fold";
+      fold.setAttribute("aria-expanded", String(open));
+      fold.setAttribute("aria-label", "「" + leafOf(name) + "」の中を" + (open ? "たたむ" : "開く"));
+      fold.append(iconOf("chevron-right"));
+      fold.onclick = () => {
+        if (open) shut.add(name);
+        else shut.delete(name);
+        try { localStorage.setItem(shutKey, JSON.stringify([...shut].filter((v) => names.includes(v)))); } catch {}
+        // 見ているフォルダがたたまれたら、見えている親に移る。
+        if (open && shelf !== name && within(shelf, name)) look(name);
+        else showFolders();
+      };
+      line.prepend(fold);
+    }
+    return line;
+  };
+  const hidden = (name) => { for (let v = parentOf(name); v; v = parentOf(v)) if (shut.has(v)) return true; };
   const fresh = document.createElement("button");
   fresh.id = "newFolder";
   fresh.dataset.into = "";
-  fresh.append(iconOf("folder-plus"), "フォルダを作る");
+  fresh.textContent = "＋ フォルダを作る";
   fresh.onclick = () => newFolder();
-  $("folders").hidden = !all.length && !names.length;
+  const organize = $("sortBooks"), scrolled = $("folders").scrollTop;
+  organize.textContent = sorting ? "完了" : "整理";
+  organize.setAttribute("aria-pressed", String(sorting));
   organize.hidden = shelf === bin || !rows.length;
-  $("folders").replaceChildren(...(names.length || binned ? [chip("すべて", null, rows.length)] : []), ...(names.length ? [
-    ...names.map((name) => chip(name, name, rows.filter((row) => row.folder === name).length)),
-    chip("フォルダなし", "", rows.filter((row) => !row.folder).length)] : []), ...(binned ? [chip("ゴミ箱", bin, binned)] : []), fresh, organize);
+  $("folders").classList.toggle("deep", !!branches.length);
+  $("folders").replaceChildren(chip("すべて", null, rows.length), ...names.filter((name) => !hidden(name)).map(branch),
+    ...(names.length ? [chip("フォルダなし", "", rows.filter((row) => !row.folder).length)] : []), ...(binned ? [chip("ゴミ箱", bin, binned)] : []), fresh);
+  $("folders").scrollTop = scrolled;
+  document.querySelector("main h1").textContent = shelf === null ? "すべて" : leafOf(shelf) || "フォルダなし";
   lucide.createIcons();
   $("shelfTools").hidden = !sorting && shelf !== bin;
   const to = $("shelfTo"), old = to.value;
@@ -577,6 +759,15 @@ function showFolders() {
   showSorting();
   findBooks();
 }
+$("sortBooks").onclick = () => {
+  if (filing) return;
+  if (!sorting && (cutPage || awayCut)) return shelfNote("貼り付けるかカットを取り消してから分けてください。");
+  sorting = !sorting;
+  naming = null;
+  chosenBooks.clear();
+  shelfNote("");
+  showFolders();
+};
 const iconOf = (name) => {
   const i = document.createElement("i");
   i.dataset.lucide = name;
@@ -588,9 +779,10 @@ function showSorting() {
     else el.removeAttribute("aria-pressed");
   }
   const renaming = naming === "rename", fresh = $("shelfTo").value === "+";
-  $("shelfCount").textContent = renaming ? "「" + shelf + "」の新しい名前"
+  $("shelfCount").textContent = renaming ? "「" + leafOf(shelf) + "」の新しい名前"
     : chosenBooks.size ? chosenBooks.size + "冊を選択中" : "ノートを選んでください";
   const inBin = shelf === bin, none = !chosenBooks.size;
+  $("shelfNone").hidden = none || renaming;
   $("shelfMove").hidden = inBin;
   $("shelfCopy").hidden = $("shelfPast").hidden = $("shelfBin").hidden = inBin || renaming;
   $("shelfPast").disabled = chosenBooks.size !== 1;
@@ -634,19 +826,27 @@ async function fileInto(places, text, undoing = false, folders = null) {
     $("home").inert = false;
   }
 }
+// フォルダの名前や場所を変える。中のノートとフォルダも一緒に動く。
+function moveFolder(from, to, text) {
+  const names = folderNames(), inside = names.filter((name) => within(name, from));
+  if (names.includes(to)) return shelfNote("同じ名前のフォルダがあります。");
+  if (Math.max(...inside.map(depthOf)) - depthOf(from) + depthOf(to) > deepest) return shelfNote("フォルダは" + deepest + "段までです。");
+  const change = (name) => within(name, from) ? to + name.slice(from.length) : name;
+  if (shelf) shelf = change(shelf);
+  return fileInto(new Map([...cards.values()].filter((row) => within(row.folder, from)).map((row) => [row.id, change(row.folder)])),
+    text, false, [...keptFolders(), ...inside].map(change));
+}
 $("shelfTo").onchange = () => {
   showSorting();
   if ($("shelfTo").value === "+") $("shelfName").focus();
 };
 $("shelfMove").onclick = () => {
-  const to = $("shelfTo").value, typed = $("shelfName").value.trim();
+  const to = $("shelfTo").value, typed = folderName($("shelfName").value);
   if (naming === "rename") {
     if (!typed) return shelfNote("名前を入れてください。");
     if (typed === bin) return shelfNote("「ゴミ箱」はフォルダの名前に使えません。");
-    if (typed !== shelf && folderNames().includes(typed)) return shelfNote("同じ名前のフォルダがあります。");
-    const from = shelf, places = new Map([...cards.values()].filter((row) => row.folder === from).map((row) => [row.id, typed]));
-    shelf = typed;
-    return fileInto(places, "「" + from + "」を「" + typed + "」に変えました。", false, keptFolders().map((name) => name === from ? typed : name));
+    if (typed === leafOf(shelf)) return $("shelfRename").click();
+    return moveFolder(shelf, under(parentOf(shelf), typed), "「" + leafOf(shelf) + "」を「" + typed + "」に変えました。");
   }
   const name = to === "+" ? typed : to === "-" ? "" : to.slice(1);
   if (to === "+" && !name) return shelfNote("名前を入れてください。");
@@ -661,13 +861,19 @@ $("shelfName").onkeydown = (e) => {
 };
 $("shelfRename").onclick = () => {
   naming = naming ? null : "rename";
-  $("shelfName").value = naming ? shelf : "";
+  $("shelfName").value = naming ? leafOf(shelf) : "";
   shelfNote("");
   showSorting();
   if (naming) $("shelfName").focus();
 };
-$("shelfDissolve").onclick = () => fileInto(new Map([...cards.values()].filter((row) => row.folder === shelf).map((row) => [row.id, ""])),
-  "「" + shelf + "」をなくしました。ノートは残っています。", false, keptFolders().filter((name) => name !== shelf));
+$("shelfDissolve").onclick = () => {
+  // 中のノートとフォルダは、1つ上へ出す。
+  const from = shelf, up = parentOf(from), change = (name) => name === from ? up : within(name, from) ? under(up, name.slice(from.length + sep.length)) : name;
+  const inside = folderNames().filter((name) => within(name, from));
+  shelf = up || null;
+  return fileInto(new Map([...cards.values()].filter((row) => within(row.folder, from)).map((row) => [row.id, change(row.folder)])),
+    "「" + leafOf(from) + "」をなくしました。ノートは残っています。", false, [...keptFolders(), ...inside].map(change).filter(Boolean));
+};
 // 前にいたフォルダは、この端末の設定にだけ残す。分からなくなったら、フォルダなしに戻す。
 const binKey = "sora.bin.v1";
 function binPlaces() {
@@ -686,6 +892,10 @@ function throwAway(ids) {
   return fileInto(new Map(ids.map((id) => [id, bin])), ids.length + "冊をゴミ箱に入れました。自動では消えません。");
 }
 $("shelfBin").onclick = () => throwAway([...chosenBooks]);
+$("shelfNone").onclick = () => {
+  chosenBooks.clear();
+  showSorting();
+};
 $("binAll").onclick = () => {
   const ids = [...cards.values()].filter((row) => row.folder === bin).map((row) => row.id);
   chosenBooks = new Set(chosenBooks.size === ids.length ? [] : ids);
@@ -779,97 +989,121 @@ $("shelfUndo").onclick = () => fileInto(unfile, "元に戻しました。", true
 async function newFolder(ids = []) {
   if (filing || naming) return;
   $("title").placeholder = "フォルダの名前";
-  const answer = await ask("フォルダを作る", [], "");
-  const name = $("title").value.trim().slice(0, 40);
+  const inside = shelf && shelf !== bin && depthOf(shelf) < deepest ? shelf : "";
+  const answer = await ask("フォルダを作る", inside ? ["「" + leafOf(inside) + "」の中に作る", "いちばん上に作る"] : [], "");
+  const leaf = folderName($("title").value), name = leaf && under(answer?.[1] === 0 ? inside : "", leaf);
   $("title").placeholder = "ノート名";
   if (!answer) return;
-  if (!name) return shelfNote("名前が無いため、フォルダは作っていません。");
-  if (name === bin) return shelfNote("「ゴミ箱」はフォルダの名前に使えません。");
+  if (!leaf) return shelfNote("名前が無いため、フォルダは作っていません。");
+  if (leaf === bin) return shelfNote("「ゴミ箱」はフォルダの名前に使えません。");
   const known = folderNames().includes(name);
-  if (ids.length) return fileInto(new Map(ids.map((id) => [id, name])), ids.length + "冊を「" + name + "」に移しました。");
+  if (ids.length) return fileInto(new Map(ids.map((id) => [id, name])), ids.length + "冊を「" + leaf + "」に移しました。");
   if (known) return shelfNote("同じ名前のフォルダがあります。");
   keepFolders([...keptFolders(), name]);
+  shut.delete(parentOf(name));
   showFolders();
-  shelfNote("「" + name + "」を作りました。ノートを長押しして、フォルダの上へ動かすと入ります。");
+  shelfNote("「" + leaf + "」を作りました。ノートやフォルダを長押しして、フォルダの上へ動かすと入ります。");
 }
-// ノートを長押しして持ち上げ、フォルダの上で離すと入る。整理で選んだノートの1冊を持ち上げると、まとめて動く。
+// ノートかフォルダを長押しして持ち上げ、フォルダの上で離すと入る。整理で選んだノートの1冊を持ち上げると、まとめて動く。
 {
   const grid = $("grid"), bar = $("folders"), tag = document.createElement("div");
   let hold = null, lift = null, swallow = false;
   tag.id = "carried";
   const dropHold = () => { clearTimeout(hold?.timer); hold = null; };
-  const targetAt = (x, y) => [...bar.querySelectorAll("[data-into]")].find((b) => {
+  const holds = (b, x, y) => {
     const r = boxOf(b);
     return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
-  });
+  };
+  const targetAt = (x, y) => !holds(bar, x, y) ? undefined : [...bar.querySelectorAll("[data-into]")].find((b) => holds(b, x, y));
+  // フォルダが多い時は、上か下の端に近づけると送る。
+  let slide = 0;
+  function roll() {
+    slide = 0;
+    if (!lift) return;
+    const r = boxOf(bar), { x, y } = lift, by = x > r.right || bar.scrollHeight <= bar.clientHeight ? 0 : y < r.top + 44 ? -7 : y > r.bottom - 44 ? 7 : 0;
+    if (!by) return;
+    bar.scrollTop += by;
+    follow(x, y);
+  }
   function raise() {
-    const { id, el, x, y } = hold, row = cards.get(el);
+    const { id, el, x, y } = hold, row = cards.get(el), folder = row ? "" : el.dataset.into;
     hold = null;
-    if (!row || filing || naming || cutPage || awayCut || $("home").inert) return;
-    const ids = chosenBooks.has(row.id) ? [...chosenBooks] : [row.id];
-    lift = { id, ids };
+    if (!row && !folder || filing || naming || cutPage || awayCut || $("home").inert) return;
+    const ids = !row ? [] : chosenBooks.has(row.id) ? [...chosenBooks] : [row.id];
+    lift = { id, ids, folder };
     swallow = true;
-    try { grid.setPointerCapture(id); } catch {}
+    try { (row ? grid : bar).setPointerCapture(id); } catch {}
     for (const [card, v] of cards) card.classList.toggle("along", ids.includes(v.id));
-    tag.textContent = ids.length > 1 ? ids.length + "冊" : row.title;
+    tag.textContent = folder ? leafOf(folder) : ids.length > 1 ? ids.length + "冊" : row.title;
     $("home").append(tag);
     bar.classList.add("dropping");
     follow(x, y);
   }
   function follow(x, y) {
     tag.style.transform = "translate(" + (x + 12) + "px," + (y + 26) + "px)";
+    Object.assign(lift, { x, y });
     const over = targetAt(x, y);
-    for (const b of bar.children) b.classList.toggle("over", b === over);
+    for (const b of bar.querySelectorAll("button")) b.classList.toggle("over", b === over);
+    slide ||= requestAnimationFrame(roll);
   }
   function lower(over) {
     dropHold();
     if (!lift) return;
-    const { ids } = lift, into = over?.dataset.into;
+    const { ids, folder } = lift, into = over?.dataset.into;
     lift = null;
     tag.remove();
     bar.classList.remove("dropping");
-    for (const b of bar.children) b.classList.remove("over");
+    for (const b of bar.querySelectorAll(".over")) b.classList.remove("over");
     for (const card of cards.keys()) card.classList.remove("along");
     if (into === undefined) return;
+    if (folder) {
+      if (over.id === "newFolder" || over.dataset.into === folder) return;
+      if (into === bin) return shelfNote("フォルダはゴミ箱に入れられません。「整理」の「フォルダをなくす」を使ってください。");
+      if (into === parentOf(folder)) return shelfNote("もうそこにあります。");
+      if (within(into, folder)) return shelfNote("自分の中のフォルダには入れられません。");
+      shut.delete(into);
+      return void moveFolder(folder, under(into, leafOf(folder)), "「" + leafOf(folder) + "」を" + (into ? "「" + leafOf(into) + "」の中に移しました。" : "いちばん上に出しました。"));
+    }
     if (over.id === "newFolder") return void newFolder(ids);
     const rows = [...cards.values()].filter((row) => ids.includes(row.id)), moving = rows.filter((row) => (row.folder || "") !== into).map((row) => row.id);
-    if (!moving.length) return shelfNote(into === bin || !into ? "もうそこにあります。" : "もう「" + into + "」に入っています。");
+    if (!moving.length) return shelfNote(into === bin || !into ? "もうそこにあります。" : "もう「" + leafOf(into) + "」に入っています。");
     if (into === bin) return void throwAway(moving);
-    fileInto(new Map(moving.map((id) => [id, into])), moving.length + "冊を" + (into ? "「" + into + "」に移しました。" : "フォルダから出しました。"));
+    fileInto(new Map(moving.map((id) => [id, into])), moving.length + "冊を" + (into ? "「" + leafOf(into) + "」に移しました。" : "フォルダから出しました。"));
   }
-  grid.addEventListener("pointerdown", (e) => {
-    if (lift) return;
-    swallow = false;
-    dropHold();
-    const el = e.target.closest(".book");
-    if (!cards.has(el) || !e.isPrimary || e.pointerType === "mouse" && e.button !== 0) return;
-    hold = { id: e.pointerId, el, x: e.clientX / unit, y: e.clientY / unit, timer: setTimeout(raise, 400) };
-  });
-  grid.addEventListener("pointermove", (e) => {
-    const x = e.clientX / unit, y = e.clientY / unit;
-    if (hold?.id === e.pointerId && Math.hypot(x - hold.x, y - hold.y) > 8) dropHold();
-    if (lift?.id === e.pointerId) follow(x, y);
-  });
-  grid.addEventListener("pointerup", (e) => {
-    dropHold();
-    if (lift?.id === e.pointerId) lower(targetAt(e.clientX / unit, e.clientY / unit));
-  });
-  grid.addEventListener("pointercancel", (e) => {
-    dropHold();
-    if (lift?.id === e.pointerId) lower();
-  });
-  // 持ち上げている間だけ、Safariのスクロールを止める。離した後のタップでは、ノートを開かない。
-  grid.addEventListener("touchmove", (e) => { if (lift && e.cancelable) e.preventDefault(); }, { passive: false });
-  grid.addEventListener("contextmenu", (e) => e.preventDefault());
-  grid.addEventListener("click", (e) => {
-    if (swallow && e.detail) e.stopPropagation();
-    swallow = false;
-  }, true);
+  for (const area of [grid, bar]) {
+    area.addEventListener("pointerdown", (e) => {
+      if (lift) return;
+      swallow = false;
+      dropHold();
+      const el = e.target.closest(".book, .branch .folder");
+      if (!el || area === grid && !cards.has(el) || !e.isPrimary || e.pointerType === "mouse" && e.button !== 0) return;
+      hold = { id: e.pointerId, el, x: e.clientX / unit, y: e.clientY / unit, timer: setTimeout(raise, 400) };
+    });
+    area.addEventListener("pointermove", (e) => {
+      const x = e.clientX / unit, y = e.clientY / unit;
+      if (hold?.id === e.pointerId && Math.hypot(x - hold.x, y - hold.y) > 8) dropHold();
+      if (lift?.id === e.pointerId) follow(x, y);
+    });
+    area.addEventListener("pointerup", (e) => {
+      dropHold();
+      if (lift?.id === e.pointerId) lower(targetAt(e.clientX / unit, e.clientY / unit));
+    });
+    area.addEventListener("pointercancel", (e) => {
+      dropHold();
+      if (lift?.id === e.pointerId) lower();
+    });
+    // 持ち上げている間だけ、Safariのスクロールを止める。離した後のタップでは、ノートを開かない。
+    area.addEventListener("touchmove", (e) => { if (lift && e.cancelable) e.preventDefault(); }, { passive: false });
+    area.addEventListener("contextmenu", (e) => e.preventDefault());
+    area.addEventListener("click", (e) => {
+      if (swallow && e.detail) e.stopPropagation();
+      swallow = false;
+    }, true);
+  }
   addEventListener("resize", () => lower());
 }
 $("find").oninput = findBooks;
 const receiptKey = "sora.checkedZip.v1";
-let deferred = false;
 function showBackupStatus(result) {
   let receipt;
   try {
@@ -879,28 +1113,22 @@ function showBackupStatus(result) {
   }
   const checked = matchesLibrary(result, receipt?.editions);
   $("backupStatus").hidden = !result.rows.length || !!result.failed;
-  $("later").hidden = checked || deferred;
+  // 一度も確かめていないか、変わってから1週間たったら、「バックアップ」に小さな印を付ける。文では急かさない。
+  $("keep").classList.toggle("due", !$("backupStatus").hidden && !checked && !(Date.now() - receipt?.date < 7 * 86400000));
   $("backupMessage").textContent = checked
     ? "全冊のZIPを確認済み ・ " + new Date(receipt.date).toLocaleString("ja-JP")
-    : deferred
-      ? "全冊のZIPは未確認です。"
-      : lateBackup(result.rows, receipt);
+    : lateBackup(result.rows, receipt);
 }
 // 前に確かめたZIPから、何冊が変わったか。控えを取り直すかを自分で決められるようにする。
 function lateBackup(rows, receipt) {
   if (!Array.isArray(receipt?.editions) || !Number.isFinite(receipt.date))
-    return "最新の全冊ZIPは未確認です。「一括保存」で端末外にも控えを残しましょう。";
+    return "最新の全冊ZIPは未確認です。";
   const kept = new Set(receipt.editions), changed = editions(rows).filter((v) => !kept.has(v)).length;
   const days = Math.floor((Date.now() - receipt.date) / 86400000);
   return "最新の全冊ZIPは未確認です。前に確かめたのは" + new Date(receipt.date).toLocaleDateString("ja-JP", { month: "numeric", day: "numeric" }) +
     (days > 0 ? "（" + days + "日前）" : "") + "。" +
     (changed ? "その後に増えたか変わったのは" + changed + "冊です。" : "その後に減ったノートがあります。");
 }
-$("later").onclick = () => {
-  deferred = true;
-  $("later").hidden = true;
-  $("backupMessage").textContent = "全冊のZIPは未確認です。";
-};
 $("checkZip").onclick = () =>
   pick(".zip,application/zip", async (file) => {
     busy("ZIPを確認しています。ノートの追加や変更は行いません。");
@@ -938,7 +1166,7 @@ $("checkZip").onclick = () =>
       } else {
         notice.textContent =
           summary +
-          "全冊の更新状態が一致し、PDFとSVGも含まれています。端末外にも保管してください。";
+          "全冊の更新状態が一致し、PDFとSVGも含まれています。";
         try {
           window.localStorage.setItem(
             receiptKey,
@@ -3014,8 +3242,9 @@ function widest(rows) {
   return rows.reduce((best,r)=>visibleArea(r)>visibleArea(best) ? r : best);
 }
 // 用紙の、いま画面に見えている部分の中央（用紙の座標）。貼る場所を決める時に使う。
-function seenMiddle(size, offset, view) {
-  const from = Math.max(0, -offset / scale), to = Math.min(size, (view - offset) / scale);
+function seenMiddle(size, offset, view, over = 0) {
+  // over は、板などで上から隠れている高さ。
+  const to = Math.min(size, (view - offset) / scale), from = Math.min(to, Math.max(0, (over - offset) / scale));
   return Math.max(0, Math.min(size, (from + to) / 2));
 }
 // 縦の並びの端。最初のページは上から始め、最後のページは画面の中ほどまで上げられる。
@@ -3226,7 +3455,6 @@ try {
     if (inkColors.includes(kept?.[k]?.color)) kits[k].color = kept[k].color;
     if (inkWidths.includes(kept?.[k]?.width)) kits[k].width = kept[k].width;
   }
-  if (kept?.marker?.straight === true) kits.marker.straight = true;
 } catch {}
 // 消しゴムや投げ縄の間は、最後に使ったほうの色と太さを出しておく。
 let kit = "pen", showKit = () => {};
@@ -3844,19 +4072,34 @@ function drawKnob() {
   preview.restore();
 }
 // スタンプは「スタンプ」という普通のノートに、1ページに1個ためる。全冊ZIPの控えに入り、
-// 並べ替え・削除・ゴミ箱もそのまま使える。目印は book.stamps だけで、名前を変えてもよい。
+// 並べ替え・削除・ゴミ箱もそのまま使える。目印は book.stamps だけで、名前を変えてもよい。グループ1つがノート1冊。
 const stampPanel = document.createElement("div");
 stampPanel.id = "stampPanel";
 stampPanel.hidden = true;
 stampPanel.setAttribute("role", "group");
 stampPanel.setAttribute("aria-label", "スタンプ");
-stampPanel.innerHTML = '<div class="line"><strong>スタンプ</strong><span class="grow" id="stampNote"></span><button id="closeStamps">閉じる</button></div><div id="stampList"></div>';
+stampPanel.innerHTML = '<div class="line"><div id="stampGroups" role="group" aria-label="スタンプのグループ"></div><button id="closeStamps">閉じる</button></div><div id="stampNote" role="status"></div><div id="stampList"></div>';
 $("editor").append(stampPanel);
-let stampView = null, stampSheets = [];
+let stampView = null, stampSheets = [], stampBooks = [], stampGroup = null, movingStamp = null;
+// 使った時刻は、この端末の設定にだけ残す。グループを選んでいない時の並びに使う。
+const stampKey = "sora.stampUsed.v1";
+function stampTimes() {
+  try {
+    const kept = JSON.parse(localStorage.getItem(stampKey));
+    return kept && typeof kept === "object" && !Array.isArray(kept) ? kept : {};
+  } catch { return {}; }
+}
+function usedStamp(id) {
+  if (!id) return;
+  const kept = Object.entries({ ...stampTimes(), [id]: Date.now() }).sort((a, b) => b[1] - a[1]).slice(0, 300);
+  try { localStorage.setItem(stampKey, JSON.stringify(Object.fromEntries(kept))); } catch {}
+}
 function closeStamps() {
   stampView?.close();
   stampView = null;
   stampSheets = [];
+  stampBooks = [];
+  movingStamp = null;
   $("stampList").replaceChildren();
   stampPanel.hidden = true;
   stampButton.classList.remove("active");
@@ -3905,25 +4148,118 @@ async function openStamps() {
   }
   if (v !== version || $("editor").hidden) return;
   closeStamps();
-  stampSheets = books.flatMap((b) => b.pages).filter((p) => p.items.length);
+  stampBooks = books.filter(Boolean).sort((a, b) => a.title.localeCompare(b.title, "ja", { numeric: true }));
   stampPanel.hidden = false;
   stampPanel.style.top = desk.offsetTop + 5 + "px";
   stampButton.classList.add("active");
   stampButton.setAttribute("aria-expanded", "true");
-  $("stampNote").textContent = stampSheets.length ? "押すと貼る。並べ替えと削除は、ノート一覧の「スタンプ」で。" : "投げ縄で選び、「スタンプに登録」を押すと、ここに並びます。";
-  stampView = previews($("stampList"), (b) => ({ items: centered(stampSheets[+b.value].items, 1980, 1400, 6) }));
-  stampSheets.forEach((sheet, i) => {
+  showStamps();
+}
+// グループを選んでいない時は全部を、最近使った順に出す。登録した時も、使ったことにする。
+function showStamps(text) {
+  stampView?.close();
+  movingStamp = null;
+  if (!stampBooks.some((b) => b.id === stampGroup)) stampGroup = null;
+  const each = stampBooks.map((b) => ({ b, pages: b.pages.filter((p) => p.items.length) })), times = stampTimes();
+  stampSheets = each.filter(({ b }) => !stampGroup || b.id === stampGroup).flatMap(({ b, pages }) => pages.map((sheet) => ({ sheet, from: b.id })));
+  if (!stampGroup) stampSheets.sort((a, b) => (times[b.sheet.pageId] || 0) - (times[a.sheet.pageId] || 0));
+  const chip = (label, id, count) => {
+    const b = document.createElement("button");
+    b.textContent = label + " " + count;
+    b.setAttribute("aria-pressed", String(stampGroup === id));
+    b.onclick = () => {
+      if (movingStamp) return id ? void sendStamp(id) : showStamps();
+      // 選んでいるグループをもう一度押すと、選んでいない状態に戻る。
+      stampGroup = stampGroup === id ? null : id;
+      showStamps();
+      $("stampList").scrollTop = 0;
+    };
+    return b;
+  };
+  const add = document.createElement("button");
+  add.id = "newStampGroup";
+  add.textContent = "＋ グループ";
+  add.onclick = newStampGroup;
+  $("stampGroups").replaceChildren(chip("すべて", null, each.reduce((n, v) => n + v.pages.length, 0)), ...each.map(({ b, pages }) => chip(b.title, b.id, pages.length)), add);
+  $("stampNote").textContent = text || (stampSheets.length ? "押すと貼る。長押しで、別のグループへ移す。" : "投げ縄で選び、「スタンプに登録」を押すと、ここに並びます。");
+  $("stampList").replaceChildren();
+  stampView = previews($("stampList"), (b) => ({ items: centered(stampSheets[+b.value].sheet.items, 1980, 1400, 6) }));
+  stampSheets.forEach(({ sheet }, i) => {
     const b = document.createElement("button");
     b.value = i;
     b.innerHTML = "<span>…</span>";
     b.setAttribute("aria-label", "スタンプ" + (i + 1));
-    b.onclick = () => placeStamp(sheet);
+    b.onclick = () => movingStamp ? showStamps() : placeStamp(sheet);
     $("stampList").append(b);
     stampView.observe(b);
   });
   if (group && active === null) showEdit();
 }
-async function placeStamp({ items }) {
+async function newStampGroup() {
+  const moving = movingStamp;
+  $("title").placeholder = "グループの名前";
+  const answer = await ask("スタンプのグループを作る", [], ""), name = $("title").value.trim();
+  $("title").placeholder = "ノート名";
+  if (!answer || stampPanel.hidden) return;
+  if (!name) return showStamps("名前が無いため、グループは作っていません。");
+  if (stampBooks.some((b) => b.title === name)) return showStamps("同じ名前のグループがあります。");
+  const v = version, id = uid();
+  try {
+    await keepStamp(await steadyLink(), null, { ...blank(), items: [] }, id, name);
+  } catch {
+    return alert("グループを作れませんでした。");
+  }
+  if (v !== version) return;
+  stampGroup = id;
+  if (moving) return sendStamp(id, moving);
+  await openStamps();
+  if (!stampPanel.hidden) $("stampNote").textContent = "「" + name + "」を作りました。投げ縄で選んで「スタンプに登録」を押すと、ここに入ります。";
+}
+async function sendStamp(to, moving = movingStamp) {
+  if (moving.from === to) return showStamps("もうそのグループに入っています。");
+  if ([moving.from, to].includes(book.id)) return showStamps("開いているノートのスタンプは移せません。");
+  const v = version;
+  try {
+    await moveStamp(await steadyLink(), moving.from, moving.sheet.pageId, to, uid());
+  } catch {
+    return alert("移せませんでした。スタンプは元のグループにあります。");
+  }
+  if (v !== version || stampPanel.hidden) return;
+  await openStamps();
+  if (!stampPanel.hidden) $("stampNote").textContent = "「" + stampBooks.find((b) => b.id === to)?.title + "」に移しました。";
+}
+// 長押しで、移すスタンプを選ぶ。その後にグループを押すと移る。
+{
+  const list = $("stampList");
+  let hold = null, swallow = false, since = 0;
+  const drop = () => { clearTimeout(hold?.timer); hold = null; };
+  list.addEventListener("pointerdown", (e) => {
+    swallow = false;
+    since = e.timeStamp;
+    drop();
+    const el = e.target.closest("button");
+    if (!el || !e.isPrimary || movingStamp) return;
+    hold = { x: e.clientX / unit, y: e.clientY / unit, timer: setTimeout(() => {
+      hold = null;
+      if (!el.isConnected) return;
+      swallow = true;
+      movingStamp = stampSheets[+el.value];
+      for (const b of list.children) b.classList.toggle("along", b !== el);
+      $("stampNote").textContent = "移す先のグループを押してください。スタンプを押すとやめます。";
+    }, 450) };
+  });
+  list.addEventListener("pointermove", (e) => {
+    if (hold && Math.hypot(e.clientX / unit - hold.x, e.clientY / unit - hold.y) > 8) drop();
+  });
+  for (const type of ["pointerup", "pointercancel"]) list.addEventListener(type, drop);
+  list.addEventListener("contextmenu", (e) => e.preventDefault());
+  list.addEventListener("click", (e) => {
+    // すき間を長く押した時も、Safariは近くの見本を押したことにする。長押しでは貼らない。
+    if (e.detail && (swallow || e.timeStamp - since > 450)) e.stopPropagation();
+    swallow = false;
+  }, true);
+}
+async function placeStamp({ items, pageId }) {
   if (!canUseClipboard()) return;
   const v = version;
   $("editor").inert = true;
@@ -3937,9 +4273,9 @@ async function placeStamp({ items }) {
   }
   if (v !== version || !canUseClipboard()) return;
   if (cutPage || awayCut) cancelCut();
-  // 登録した時の大きさのまま、見えている所の中央に貼る。用紙より大きい時だけ縮める。
+  // 登録した時の大きさのまま、板の下の見えている所の中央に貼る。用紙より大きい時だけ縮める。
   const { l, t, r, b } = extent(items), k = Math.min(1, W / (r - l), H / (b - t)), w = (r - l) * k, h = (b - t) * k;
-  let u = Math.max(0, Math.min(W - w, seenMiddle(W, x, desk.clientWidth) - w / 2)), z = Math.max(0, Math.min(H - h, seenMiddle(H, y, desk.clientHeight) - h / 2));
+  let u = Math.max(0, Math.min(W - w, seenMiddle(W, x, desk.clientWidth) - w / 2)), z = Math.max(0, Math.min(H - h, seenMiddle(H, y, desk.clientHeight, stampPanel.hidden ? 0 : stampPanel.offsetTop + stampPanel.offsetHeight - desk.offsetTop) - h / 2));
   // 続けて貼った時は、前のものと重ならないようにずらす。
   const first = items[0], [fx, fy] = first.id ? [first.x, first.y] : first.pts[0];
   const taken = () => page.items.some((s) => !s.id === !first.id && Math.hypot((s.id ? s.x : s.pts[0][0]) - (fx - l) * k - u, (s.id ? s.y : s.pts[0][1]) - (fy - t) * k - z) < 1);
@@ -3954,16 +4290,21 @@ async function placeStamp({ items }) {
   // 貼ってすぐ動かせるように、投げ縄に替える。
   choose("lasso");
   placeInk({ lines: items, path, images: items.some((s) => s.id), members: new Set() }, [u - l * k, z - t * k, k], true);
+  usedStamp(pageId);
 }
 async function registerStamp() {
   if (!canUseClipboard() || !group || book.stamps) return;
   if (group.lines.some((s) => cutting(s) || !page.items.includes(s))) return;
+  let into;
   const v = version, tall = H > W, lines = group.lines.map(({ locked, link, ...s }) => s);
   const sheet = { ...blank(), ...(tall ? { portrait: true } : {}), items: centered(lines, tall ? 1400 : 1980, tall ? 1980 : 1400, 1) };
   $("editor").inert = true;
   try {
-    const { rows } = await listBooks(steadyLink);
-    await keepStamp(await steadyLink(), rows.find((row) => row.stamps && row.folder !== bin)?.id, sheet, uid());
+    const { rows } = await listBooks(steadyLink), groups = rows.filter((row) => row.stamps && row.folder !== bin);
+    // 選んでいるグループへ。選んでいなければ、最後に変えたグループへ入れる。
+    into = groups.find((row) => row.id === stampGroup) || groups[0];
+    await keepStamp(await steadyLink(), into?.id, sheet, uid());
+    usedStamp(sheet.pageId);
   } catch {
     return alert("スタンプに登録できませんでした。ノートは変わっていません。");
   } finally {
@@ -3971,8 +4312,8 @@ async function registerStamp() {
   }
   if (v !== version) return;
   await openStamps();
-  $("stampNote").textContent = "登録しました。押すと貼る。";
-  $("stampList").lastChild?.scrollIntoView({ inline: "end", block: "nearest" });
+  $("stampNote").textContent = "「" + (into?.title || "スタンプ") + "」に登録しました。押すと貼る。";
+  if (stampGroup) $("stampList").lastChild?.scrollIntoView({ block: "nearest" });
 }
 const stampInk = button("quickEdit", "stamp", "スタンプに登録", registerStamp);
 stampInk.id = "stampInk";
@@ -5768,14 +6109,6 @@ inkMode.add(new Option("現行", ""));
 inkMode.add(new Option("補正・弱", "soft"));
 inkMode.add(new Option("補正・強", "smooth"));
 inkMode.onchange = () => choose("pen");
-const holdShape = document.createElement("button");
-holdShape.id = "holdShape";
-holdShape.textContent = "止めて整形";
-holdShape.title = "ペンで描いて止めると図形に整える";
-holdShape.setAttribute("aria-pressed", "false");
-holdShape.onclick = () => {
-  holdShape.setAttribute("aria-pressed", String(holdShape.getAttribute("aria-pressed") !== "true"));
-};
 $("tools").append(penMode, inkMode);
 // 消しゴムの間は、線の設定の代わりに出す。
 const returnTool = document.createElement("button");
@@ -5836,15 +6169,6 @@ function showSample(from) {
   sampleTimer = setTimeout(() => { sample.hidden = true; }, 1400);
 }
 returnTool.before(eraseSize,partTool);
-// 蛍光ペンの間だけ、ペンの線の設定の代わりに出す。
-const straightInk = document.createElement("button");
-straightInk.id = "straightInk";
-straightInk.title = "蛍光ペンをまっすぐ引く";
-straightInk.textContent = "まっすぐ";
-straightInk.onclick = () => {
-  if (active === null) changeKit({ straight: !kits.marker.straight });
-};
-$("tools").append(straightInk);
 const widths = document.createElement("select");
 widths.title = "太さ";
 for (const w of inkWidths) widths.add(new Option("", w));
@@ -5872,11 +6196,9 @@ showKit = () => {
   // 蛍光ペンの線は、選んだ太さの9倍で描く。表示も実際の太さにする。
   for (const o of widths.options) o.textContent = (o.value * 0.15 * (kit === "marker" ? 9 : 1)).toFixed(2) + " mm";
   swatches.forEach((b, i) => b.classList.toggle("active", inkColors[i] === (tool === "text" ? textLook.color : color)));
-  holdShape.hidden = penMode.hidden = inkMode.hidden = tool !== "pen";
+  penMode.hidden = inkMode.hidden = tool !== "pen";
   // 消しゴムと投げ縄では使わない。並びを画面の幅に収める。
   widths.hidden = tool === "erase" || tool === "lasso" || tool === "text";
-  straightInk.hidden = tool !== "marker";
-  straightInk.setAttribute("aria-pressed", String(!!kits.marker.straight));
   eraseSize.hidden = returnTool.hidden = partTool.hidden = tool !== "erase";
   partTool.setAttribute("aria-pressed", String(erasePart));
   returnTool.setAttribute("aria-pressed", String(autoReturn));
@@ -5890,20 +6212,22 @@ penBar.setAttribute("role", "group");
 penBar.setAttribute("aria-label", "登録したペン");
 $("tools").after(penBar);
 let penSet = [], penBarOpen = false;
+const samePen = (a, b) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
 const optionOf = (select, value) => [...select.options].some((o) => o.value === value);
 try {
   const kept = JSON.parse(localStorage.getItem(penSetKey));
   penBarOpen = kept?.open === true;
   if (Array.isArray(kept?.pens))
     penSet = kept.pens.filter((p) => p && kits[p.tool] && inkColors.includes(p.color) && inkWidths.includes(p.width) &&
-      (p.tool === "marker" || optionOf(penMode, p.mode) && optionOf(inkMode, p.ink))).slice(0, mostPens);
+      (p.tool === "marker" || optionOf(penMode, p.mode) && optionOf(inkMode, p.ink)))
+      // 「まっすぐ」の切り替えは無くした（止めると整う）。同じ組が2つになったら1つにする。
+      .map(({ straight, ...p }) => p).filter((p, i, all) => all.findIndex((q) => samePen(p, q)) === i).slice(0, mostPens);
 } catch {}
 function keepPens() {
   try { localStorage.setItem(penSetKey, JSON.stringify({ open: penBarOpen, pens: penSet })); } catch {}
 }
 const currentPen = () => ({ tool: kit, color: kits[kit].color, width: kits[kit].width,
-  ...(kit === "marker" ? { straight: !!kits.marker.straight } : { mode: penMode.value, ink: inkMode.value }) });
-const samePen = (a, b) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
+  ...(kit === "marker" ? {} : { mode: penMode.value, ink: inkMode.value }) });
 function togglePenBar() {
   if (ready) finish();
   penBarOpen = !penBarOpen;
@@ -5912,10 +6236,7 @@ function togglePenBar() {
 }
 function usePen(p) {
   Object.assign(kits[p.tool], { color: p.color, width: p.width });
-  if (p.tool === "marker") {
-    if (p.straight) kits.marker.straight = true;
-    else delete kits.marker.straight;
-  } else {
+  if (p.tool === "pen") {
     penMode.value = p.mode;
     rememberMode();
     inkMode.value = p.ink;
@@ -5931,7 +6252,7 @@ function showPens() {
     const b = document.createElement("button"), mark = document.createElement("span");
     const size = (p.width * 0.15 * (p.tool === "marker" ? 9 : 1)).toFixed(2) + " mm";
     const name = [p.tool === "marker" ? "蛍光ペン" : "ペン", ["黒", "青", "赤", "緑", "黄"][inkColors.indexOf(p.color)], size,
-      ...(p.tool === "marker" ? p.straight ? ["まっすぐ"] : [] : [penMode.options[[...penMode.options].findIndex((o) => o.value === p.mode)].text,
+      ...(p.tool === "marker" ? [] : [penMode.options[[...penMode.options].findIndex((o) => o.value === p.mode)].text,
         inkMode.options[[...inkMode.options].findIndex((o) => o.value === p.ink)].text])].join("・");
     b.title = name;
     b.setAttribute("aria-label", name);
@@ -5953,7 +6274,7 @@ function showPens() {
     keepPens();
     showPens();
   };
-  penBar.append(edit, holdShape);
+  penBar.append(edit);
 }
 const showKitOnly = showKit;
 showKit = () => {
@@ -6162,8 +6483,6 @@ function straightened(pts) {
   else if (u < v * 0.0524) b[0] = a[0];
   return [a, b];
 }
-// 蛍光ペンの「まっすぐ」の間だけ、書いている間から直線で見せる。
-let ruled = false;
 function paint() {
   if (raf && contact) contact.rect = null;
   raf = 0;
@@ -6174,7 +6493,6 @@ function paint() {
     if (snapped) render(preview, snapped);
     else if (stroke.entry && stroke.pts.length === 1)
       render(preview, { ...stroke, w: entryTip(stroke) });
-    else if (ruled) render(preview, { ...stroke, pts: straightened(stroke.pts) });
     else {
       // 均一のペンは、書き始めの折れか分かるまで何も描かない。分かったら折れを除いて一度に出す。
       // 折れごと出した線は、後から折れと分かっても縮めない。
@@ -6488,11 +6806,12 @@ function textRows({ v, size, color, font, parts }, most) {
   for (const row of rows) row.high = textHigh(row.big);
   return rows;
 }
-async function drawText({ v, size, color, font, parts }, most) {
+async function drawText({ v, size, color, font, parts }, most, whole = false) {
   const canvas = document.createElement("canvas"), pad = textPad(size);
   try {
     const rows = textRows({ v, size, color, font, parts }, most), ruler = canvas.getContext("2d");
-    const wide = Math.max(size, ...rows.map((row) => row.wide));
+    // 幅を決めた時は、余りも含めた幅で残す。直す時に同じ幅の欄で開くため。
+    const wide = Math.max(size, whole ? most : 0, ...rows.map((row) => row.wide));
     const w = Math.ceil(wide) + pad * 2, h = rows.reduce((sum, row) => sum + row.high, 0) + pad * 2;
     // 大きさが混ざった行は、文字の下の線をそろえる。まん中から下の線までの長さは、大きさに比例する。
     ruler.font = textFont(1000, font);
@@ -6560,7 +6879,7 @@ function dropDrafts(ids, pages = null) {
 }
 function keepDraft(w, v = null) {
   drafts = drafts.filter((d) => d !== w.draft);
-  w.draft = v === null ? null : { book: w.book, page: w.page, x: w.x, y: w.y, v, ...w.look, ...partsNow(w, v), ...(w.old ? { old: [w.old.id, w.old.x, w.old.y] } : {}) };
+  w.draft = v === null ? null : { book: w.book, page: w.page, x: w.x, y: w.y, v, ...(w.wide ? { wide: w.wide } : {}), ...w.look, ...partsNow(w, v), ...(w.old ? { old: [w.old.id, w.old.x, w.old.y] } : {}) };
   if (w.draft) drafts = [w.draft, ...drafts].slice(0, 20);
   writeDrafts();
 }
@@ -6569,9 +6888,9 @@ function keepDraft(w, v = null) {
 const textLayer = document.createElement("div");
 textLayer.id = "textLayer";
 textLayer.hidden = true;
-textLayer.innerHTML = '<div id="textField" contenteditable="plaintext-only" role="textbox" aria-multiline="true" aria-label="文字" autocapitalize="off" autocorrect="off" spellcheck="false"><br></div><div id="textBar" role="group" aria-label="文字の見た目"><select id="textFace" aria-label="書体"></select><button id="textLess" aria-label="小さく">−</button><button id="textSize" aria-expanded="false" aria-controls="textSizes"></button><button id="textMore" aria-label="大きく">＋</button><div id="textInks"></div><button id="textGo">続きを打つ</button><button class="primary" id="textDone">完了</button><div id="textSizes" role="group" aria-label="大きさを選ぶ" hidden></div><p id="textNote" role="status"></p></div>';
+textLayer.innerHTML = '<div id="textField" contenteditable="plaintext-only" role="textbox" aria-multiline="true" aria-label="文字" autocapitalize="off" autocorrect="off" spellcheck="false"><br></div><div class="grip" title="左の端"></div><div class="grip" title="右の端"></div><div id="textBar" role="group" aria-label="文字の見た目"><select id="textFace" aria-label="書体"></select><button id="textLess" aria-label="小さく">−</button><button id="textSize" aria-expanded="false" aria-controls="textSizes"></button><button id="textMore" aria-label="大きく">＋</button><div id="textInks"></div><button id="textGo">続きを打つ</button><button class="primary" id="textDone">完了</button><div id="textSizes" role="group" aria-label="大きさを選ぶ" hidden></div><p id="textNote" role="status"></p></div>';
 $("editor").append(textLayer);
-const textField = $("textField"), lastLine = textField.firstChild, textBar = $("textBar"), mostLetters = 2000;
+const textField = $("textField"), lastLine = textField.firstChild, textBar = $("textBar"), grips = [...textLayer.querySelectorAll(".grip")], mostLetters = 2000;
 // 変えた所の隣に打つ時だけ、カーソルの前に置く幅の無い文字。ノートには残さない。
 const gapMark = "\u200b";
 for (const key in textFonts) $("textFace").add(new Option(textFonts[key][0], key));
@@ -6659,7 +6978,7 @@ function tendGap() {
   if (need ? hasGap(w) && w.gap.at === a && sameMark(w.gap.mark, mark) && w.gap.node.length === 1 : !w.gap) return;
   paintField([a, b], need ? { at: a, mark } : null);
 }
-function snapStep(w) { return { text: w.text, marks: w.marks, look: w.look, sel: w.sel, last: w.last }; }
+function snapStep(w) { return { text: w.text, marks: w.marks, look: w.look, sel: w.sel, last: w.last, wide: w.wide, x: w.x }; }
 function keepStep(w, before = snapStep(w)) {
   w.undo = [...w.undo.slice(-99), before];
   w.redo = [];
@@ -6883,6 +7202,7 @@ function textAt([a, b]) {
 const pointsOf = (w) => w.look.size * w.grown / perPoint;
 // 折り返す幅。すでに折り返している文字は、直しても同じ所で折れるように、その幅を守る。ほかは紙の右端まで。
 function textMost(w) {
+  if (w.wide) return w.wide;
   if (w.fixed) return w.fixed * w.look.size / w.from;
   const pad = textPad(w.look.size);
   return Math.max(w.look.size * 4, (W - 10 - w.x) / w.grown - pad * 2);
@@ -6893,10 +7213,14 @@ function placeText() {
   const { size, color, font } = w.look, k = scale * w.grown, layer = $("editor");
   const most = textMost(w);
   Object.assign(textField.style, { fontFamily: textFamily(font), fontSize: size + "px", lineHeight: textHigh(size) + "px", color,
-    padding: textPad(size) + "px", width: most + textPad(size) * 2 + "px" });
+    padding: textPad(size) + "px", maxWidth: most + textPad(size) * 2 + "px", minWidth: Math.min(most, size * 4) + textPad(size) * 2 + "px",
+    width: w.wide || w.fixed ? most + textPad(size) * 2 + "px" : "max-content" });
   const high = Math.max(textHigh(size) + textPad(size) * 2, textField.offsetHeight);
   const left = desk.offsetLeft + x + w.x * scale, top = desk.offsetTop + y + w.y * scale, bottom = top + high * k;
   Object.assign(textField.style, { transform: "translate(" + left + "px," + top + "px) scale(" + k + ")" });
+  // 端の丸は枠の外に置く。行の終わりの文字やカーソルに重ねない。画面の端では、見える所まで戻す。
+  for (const [grip, at] of [[grips[0], left - 14], [grips[1], left + textField.offsetWidth * k + 14]])
+    grip.style.transform = "translate(" + (Math.max(9, Math.min(at, innerWidth / unit - 9)) - 22) + "px," + (top + high * k / 2 - 22) + "px)";
   // 画面のキーボードに隠れる時は、編集画面ごと上げる。見た目の帯は、いつも見えている所に置く。
   const v = window.visualViewport, from = (v?.offsetTop || 0) / unit, to = from + (v?.height || innerHeight) / unit;
   const barHigh = textBar.offsetHeight, desired = Math.max(from, desk.offsetTop) + 6;
@@ -6964,6 +7288,39 @@ function changeLook({ size, color, font }) {
   textChanged();
   textField.focus({ preventScroll: true });
   pickText(a, b);
+}
+// 左右のつまみ。引いた幅で折り返す。左を引くと、右の端はそのまま。
+for (const grip of grips) {
+  let from = null;
+  grip.addEventListener("touchstart", (e) => e.preventDefault(), { passive: false });
+  grip.onmousedown = (e) => e.preventDefault();
+  grip.onpointerdown = (e) => {
+    const w = writing;
+    if (!w || w.ending || from) return;
+    e.preventDefault();
+    try { grip.setPointerCapture(e.pointerId); } catch {}
+    from = { w, id: e.pointerId, at: e.clientX, x: w.x, wide: textField.offsetWidth - textPad(w.look.size) * 2, step: snapStep(w) };
+  };
+  grip.onpointermove = (e) => {
+    const w = writing;
+    if (!from || e.pointerId !== from.id || w !== from.w || w.ending) return;
+    const left = grip === grips[0], pad = textPad(w.look.size) * 2, least = w.look.size * 2;
+    let move = (e.clientX - from.at) / unit / scale;
+    if (!from.moved && Math.abs(move * scale) < 4) return;
+    if (!from.moved && !w.composing) keepStep(w, from.step);
+    from.moved = true;
+    if (left) move = Math.max(-from.x, Math.min(move, (from.wide - least) * w.grown));
+    w.wide = Math.round(Math.max(least, Math.min(from.wide + (left ? -move : move) / w.grown, (W - (left ? from.x + move : from.x)) / w.grown - pad)));
+    if (left) w.x = from.x + (from.wide - w.wide) * w.grown;
+    showLook();
+    placeText();
+  };
+  grip.onpointerup = grip.onpointercancel = (e) => {
+    if (!from || e.pointerId !== from.id) return;
+    const { moved, w } = from;
+    from = null;
+    if (moved && w === writing) textChanged();
+  };
 }
 const pixels = (n) => Math.round(n * perPoint / writing.grown * 100) / 100, pointsAt = (size) => size * writing.grown / perPoint;
 const changePoints = (n) => changeLook({ size: pixels(n) });
@@ -7059,11 +7416,15 @@ function beginText(old, at, draft = null) {
   setGroup();
   clear(preview);
   const before = textOf(old), look = textLooks(draft || before || textLook), grown = before ? old.w / before.w : 1;
-  const w = writing = { book: book.id, page: pageKey(), version, old: before ? old : null, look, grown, from: look.size, fixed: 0, draft, back, x: 0, y: 0, ...newField(draft?.v ?? before?.v ?? "", draft ? cleanParts(draft.parts, draft.v, look) : before?.parts) };
+  const w = writing = { book: book.id, page: pageKey(), version, old: before ? old : null, look, grown, from: look.size, fixed: 0, wide: draft?.wide || 0, was: 0, draft, back, x: 0, y: 0, ...newField(draft?.v ?? before?.v ?? "", draft ? cleanParts(draft.parts, draft.v, look) : before?.parts) };
   if (before) {
     Object.assign(w, { x: old.x, y: old.y, from: before.size });
     const most = before.w - textPad(before.size) * 2 + 1;
-    if (textRows(before, most).length > before.v.split("\n").length) w.fixed = most;
+    const rows = textRows(before, most);
+    // 絵が文字より広ければ、幅を決めて置いた文字。
+    if (before.w - textPad(before.size) * 2 > Math.ceil(Math.max(before.size, ...rows.map((row) => row.wide))) + 1.5) w.wide = Math.round(before.w - textPad(before.size) * 2);
+    else if (rows.length > before.v.split("\n").length) w.fixed = most;
+    w.was = w.wide;
   } else {
     const pad = textPad(look.size);
     const [a, b] = draft ? [draft.x, draft.y] : [at[0] - pad, at[1] - pad - textHigh(look.size) / 2];
@@ -7074,11 +7435,17 @@ function beginText(old, at, draft = null) {
   textLayer.hidden = false;
   if (w.old) draw();
   // iPadのキーボードは、触れた時の処理の中で選んだ時だけ出る。
+  // 場所を決めてから選ぶ。後から動かすと、iPadではカーソルが見えないことがある。
   paintField(w.sel);
+  placeText();
   textField.focus({ preventScroll: true });
   pickText(...w.sel);
   showLook();
   placeText();
+  // 画面に出た後にも選び直し、カーソルを描かせる。
+  setTimeout(() => {
+    if (writing === w && !w.composing && !w.start && !w.typed && !fieldTouched && !held && document.activeElement === textField && w.sel[0] === w.sel[1]) pickText(...w.sel);
+  }, 120);
 }
 // ペンや指で、文字の道具のまま紙に触れた時。
 function tapText(at) {
@@ -7123,7 +7490,7 @@ async function finishText(w) {
     return true;
   }
   const answer = { v, ...look, ...partsNow(w, v) };
-  if (before && sameText(answer, before)) return done();
+  if (before && sameText(answer, before) && w.wide === w.was) return done();
   if (!canUseClipboard() || w.version !== version) return false;
   const most = textMost(w);
   keepDraft(w, w.text);
@@ -7131,7 +7498,7 @@ async function finishText(w) {
   $("editor").inert = true;
   try {
     if (!(await writer.flush()) || writer.dirty || w.version !== version) throw Error();
-    const { blob, w: wide, h } = await drawText(answer, most), img = await loadImage(blob);
+    const { blob, w: wide, h } = await drawText(answer, most, !!w.wide), img = await loadImage(blob);
     if (!img || w.version !== version) throw Error();
     // 大きさを変えてあった時は、その倍率のまま直す。紙より大きくなる時は、紙に入る大きさにする。端の文字が長くなっても、紙の中に収める。
     const k = Math.min(w.grown, W / wide, H / h), within = (at, size, all) => Math.max(0, Math.min(at, all - size));
@@ -7542,7 +7909,6 @@ function down(e) {
     w: tool === "marker" ? width * 9 : width,
     c: color,
   };
-  ruled = tool === "marker" && !!kits.marker.straight;
   // 図形は、描いている間はペンと同じ線で見せ、止めた時に整える。
   if (tool === "shape" && inkMode.value) {
     stroke.inkMode = inkMode.value;
@@ -7836,8 +8202,8 @@ function move(e) {
     }
   } else append(e, false, rect);
   if (stroke.pts.length !== n) {
-    if (tool === "shape" || (tool === "pen" && holdShape.getAttribute("aria-pressed") === "true"))
-      watchShape(stroke);
+    // どのペンでも、着けたまま止めると整う。
+    watchShape(stroke);
     writer.progress(page,index);
     if (!raf) raf = requestAnimationFrame(paint);
   }
@@ -8020,10 +8386,12 @@ function watchShape(line) {
   shapeAnchor = last;
   shapeTimer = setTimeout(() => {
     if (line !== stroke || active === null) return;
+    // ペンでは、字の短い画の終わりで手が止まっただけの時に、形を変えない。
+    if (tool !== "shape" && [0, 1].every((i) => (Math.max(...line.pts.map((p) => p[i])) - Math.min(...line.pts.map((p) => p[i]))) * scale < 40)) return;
     const shape = tidyShape(line.pts, line.w, 1 / scale);
     if (!shape) return;
     originalSnap = shape;
-    snapped = { pts: shape.pts, marker: false, fixed: true, w: line.w, c: line.c };
+    snapped = { pts: shape.pts, marker: !!line.marker, fixed: true, w: line.w, c: line.c };
     if (!raf) raf = requestAnimationFrame(paint);
   }, 500);
 }
@@ -8042,7 +8410,7 @@ function resizeSnap(p) {
 function tidy(drawn, found) {
   if (!found || page.items.at(-1) !== drawn) return;
   checkpoint();
-  page.items = [...page.items.slice(0, -1), { pts: found.pts, marker: false, fixed: true, w: drawn.w, c: drawn.c }];
+  page.items = [...page.items.slice(0, -1), { pts: found.pts, marker: !!drawn.marker, fixed: true, w: drawn.w, c: drawn.c }];
   draw();
   savePage();
 }
@@ -8067,10 +8435,6 @@ function finish(e) {
     cancelAnimationFrame(raf);
     raf = 0;
     const done = stroke;
-    if (ruled) {
-      done.pts = straightened(done.pts);
-      paths.delete(done);
-    }
     // 最終点が追加された場合も、確定済みの区間は再利用する。
     const groups = curves(done);
     liveCache = null;
@@ -8284,7 +8648,7 @@ async function exportCurrent(asPDF) {
     const options = { ...exportOptions(), current: doc };
     const name = filename(snapshot.title);
     if (asPDF) {
-      const { portablePDF } = await import("./portable.js?v=ink44");
+      const { portablePDF } = await import("./portable.js?v=ink45");
       const file = await portablePDF(snapshot, readFile, {
         ...options,
         onPage: (n, total) => options.progress(1, 1, n, total),
@@ -8335,7 +8699,7 @@ async function exportPages(list, images) {
     const snapshot = structuredClone({ ...book, pages: list.map((i) => book.pages[i]) });
     const options = { ...exportOptions(), current: doc,
       onPage: (n, total) => (notice.textContent = n + " / " + total + " ページを準備中…") };
-    const { portablePDF, portableImages } = await import("./portable.js?v=ink44");
+    const { portablePDF, portableImages } = await import("./portable.js?v=ink45");
     const title = filename(snapshot.title), ranges = pageRanges(list);
     const name = title + "（" + (ranges.length > 24 ? list.length + "ページ分" : ranges + "ページ") + "）";
     if (!images) return await savePDF(await portablePDF(snapshot, readFile, options), name + ".pdf");
@@ -8354,16 +8718,22 @@ async function exportPages(list, images) {
   }
 }
 // たまに使う物は、右上の「⋯」にまとめる。書いている途中の接触があれば開かない。
+$("keep").onclick = () => $("keepMenu").showModal();
+closeOutside($("keepMenu"));
+// 中のボタンを押したら閉じてから、それぞれの仕事を始める。
+$("keepMenu").addEventListener("click", (e) => { if (e.target.closest("button,a")) $("keepMenu").close(); }, true);
 const more = button("actions", "ellipsis", "その他", () => {
   if (active === null) $("moreMenu").showModal();
 });
 more.id = "more";
 more.setAttribute("aria-haspopup", "dialog");
 closeOutside($("moreMenu"));
-for (const [icon, title, label, asPDF] of [["file-text", "PDFで書き出す", "PDFにする", true], ["archive", "編集用バックアップ", "ZIPで控えを取る", false]])
+for (const [icon, title, label, work] of [["file-text", "PDFで書き出す", "PDFにする", () => exportCurrent(true)],
+  ["image", "全部のページを画像で書き出す", "画像にする", () => exportPages(book.pages.map((_, i) => i), true)],
+  ["archive", "編集用バックアップ", "ZIPで控えを取る", () => exportCurrent(false)]])
   button("exports", icon, title, () => {
     $("moreMenu").close();
-    return exportCurrent(asPDF);
+    return work();
   }).append(label);
 const progress = $("progress");
 progress.oncancel = (e) => {

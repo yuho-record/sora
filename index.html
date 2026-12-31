@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ja">
+<html lang="ja" data-look="paper">
   <meta charset="utf-8" /><meta
     name="viewport"
     content="width=device-width,initial-scale=1,user-scalable=no"
@@ -12,7 +12,7 @@
     href="icon.png"
   /><meta name="apple-mobile-web-app-title" content="Sora Notes" />
   <link rel="icon" href="cover.svg" /><title>Sora Notes</title
-  ><link rel="stylesheet" href="style.css?v=ink44" />
+  ><link rel="stylesheet" href="style.css?v=ink45" />
   <body>
     <dialog id="progress">
       <p id="notice"></p>
@@ -24,11 +24,9 @@
         <b class="brand"><i data-lucide="feather"></i>Sora Notes</b
         ><span class="grow"></span
         ><button id="look" title="画面の色を替える"><i data-lucide="palette"></i><span></span></button
-        ><button id="backupAll"><i data-lucide="archive"></i>一括保存</button
-        ><button id="restore" title="ZIPバックアップを復元">
-          <i data-lucide="archive-restore"></i>ZIP復元
-        </button>
+        ><button id="keep" aria-haspopup="dialog"><i data-lucide="archive"></i>バックアップ</button>
       </header>
+      <div id="folders" role="navigation" aria-label="フォルダ"></div>
       <main>
         <div class="line">
           <h1>ノート一覧</h1>
@@ -40,15 +38,7 @@
           </button>
         </div>
         <div id="libraryInfo" role="status">読み込み中…</div>
-        <div class="rescue">
-          <button id="retryLibrary" hidden>再読み込み</button
-          ><a href="./check-notes.html">保存状況の確認・救出</a><span>版 2026-12-30 8515b95</span><span id="room"></span>
-        </div>
-        <div id="backupStatus" hidden>
-          <span id="backupMessage" role="status"></span>
-          <button id="checkZip">保存したZIPを確認</button>
-          <button id="later">あとで</button>
-        </div>
+        <button id="retryLibrary" hidden>再読み込み</button>
         <div id="copyNotice" hidden>
           <span id="cutMessage" role="status" hidden>カット中。別のノートで長押しして「ペースト」。元のノートを開くか再読み込みすると中止します。</span>
           <span id="copyMessage" role="status">コピー済み。別のノートでも、貼り付けたい場所を長押しして「ペースト」。</span>
@@ -58,10 +48,12 @@
           <input id="find" type="search" placeholder="題名で探す" aria-label="題名で探す" autocomplete="off" hidden>
           <span id="findCount" role="status"></span>
           <select id="order" aria-label="一覧の並び順" hidden><option value="new">新しい順</option><option value="title">題名順</option></select>
+          <div id="views" role="group" aria-label="一覧の見せ方" hidden><button data-view="large">大</button><button data-view="middle">中</button><button data-view="small">小</button><button data-view="list">リスト</button></div>
+          <button id="sortBooks" hidden>整理</button>
         </div>
-        <div class="line" id="folders" hidden></div>
         <div class="line" id="shelfTools" hidden>
           <strong id="shelfCount"></strong>
+          <button id="shelfNone" hidden>選択を解除</button>
           <select id="shelfTo" aria-label="移す先のフォルダ"></select>
           <input id="shelfName" maxlength="40" placeholder="フォルダの名前" aria-label="フォルダの名前" autocomplete="off" hidden>
           <button id="shelfMove">移す</button>
@@ -139,6 +131,18 @@
         ><button id="fit">100%</button>
       </footer>
     </section>
+    <dialog id="keepMenu" aria-label="バックアップ">
+      <button id="backupAll"><i data-lucide="archive"></i>一括保存</button>
+      <button id="restore" title="ZIPバックアップを復元"><i data-lucide="archive-restore"></i>ZIP復元</button>
+      <div id="backupStatus" hidden>
+        <span id="backupMessage" role="status"></span>
+        <button id="checkZip">保存したZIPを確認</button>
+      </div>
+      <div class="rescue">
+        <span id="shelfTotal"></span>
+        <a href="./check-notes.html">保存状況の確認・救出</a><span>版 2026-12-31 b1321c4</span><span id="room"></span>
+      </div>
+    </dialog>
     <dialog id="moreMenu" aria-label="その他">
       <h2>書き出す</h2>
       <div id="exports"></div>
@@ -255,6 +259,6 @@
     </dialog>
     <input type="file" id="file" hidden />
     <script src="icons.js"></script>
-    <script src="app.js?v=ink44" type="module"></script>
+    <script src="app.js?v=ink45" type="module"></script>
   </body>
 </html>

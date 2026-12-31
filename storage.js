@@ -136,18 +136,36 @@ export function copyBooks(database, ids) {
 }
 
 // スタンプのノートに1ページ足す。無ければ作る。読み出しと書き込みを1つの取引にし、ほかの画面の登録を消さない。
-export function keepStamp(database, id, page, fresh) {
+// 作ったばかりのグループには白紙が1枚だけある。最初の1つは、その白紙と入れ替える。
+const withStamp = (pages, page) => pages.length === 1 && !pages[0].items.length && !pages[0].num ? [page] : [...pages, page];
+// 別のグループへ移す。両方のノートを一度に保存し、片方だけ変わることが無いようにする。
+export function moveStamp(database, from, pageId, to, fresh) {
+  return new Promise((resolve, reject) => {
+    const tx = database.transaction("books", "readwrite"), store = tx.objectStore("books"), time = Date.now();
+    const a = store.get(from), b = store.get(to);
+    b.onsuccess = () => {
+      const page = a.result?.pages.find((p) => p.pageId === pageId);
+      if (!page || !b.result?.stamps || from === to) return tx.abort();
+      const rest = a.result.pages.filter((p) => p !== page), { items, ...sheet } = page;
+      store.put({ ...a.result, revision: crypto.randomUUID(), time, pages: rest.length ? rest : [{ ...sheet, pageId: fresh, items: [] }] }, from);
+      store.put({ ...b.result, revision: crypto.randomUUID(), time, pages: withStamp(b.result.pages, page) }, to);
+    };
+    tx.onabort = () => reject(tx.error || Error("保存失敗"));
+    tx.oncomplete = () => resolve();
+  });
+}
+export function keepStamp(database, id, page, fresh, title = "スタンプ") {
   return new Promise((resolve, reject) => {
     const tx = database.transaction("books", "readwrite"), store = tx.objectStore("books");
     const stamp = { revision: crypto.randomUUID(), time: Date.now() };
-    const create = () => store.add({ id: fresh, title: "スタンプ", stamps: true, pages: [page], ...stamp }, fresh);
+    const create = () => store.add({ id: fresh, title, stamps: true, pages: [page], ...stamp }, fresh);
     if (!id) create();
     else {
       const read = store.get(id);
       read.onsuccess = () => {
         const old = read.result;
         if (!old) return create();
-        store.put({ ...old, ...stamp, pages: [...old.pages, page] }, id);
+        store.put({ ...old, ...stamp, pages: withStamp(old.pages, page) }, id);
       };
     }
     tx.onabort = () => reject(tx.error || Error("保存失敗"));
@@ -492,7 +510,7 @@ export function listBooks(link, stop) {
     const began = Date.now();
     const watch = setInterval(() => { if (stop?.now || Date.now() - began > 15000) finish(); }, 100);
     try {
-      worker = new Worker("./storage.js?v=ink44", {type:"module"});
+      worker = new Worker("./storage.js?v=ink45", {type:"module"});
       worker.onerror = worker.onmessageerror = (event) => { event.preventDefault?.(); finish(); };
       worker.onmessage = ({data}) => finish(Array.isArray(data?.rows) ? data : null);
       worker.postMessage({list:true});
@@ -521,7 +539,7 @@ export function coverReader(link) {
     const fail = (event) => { event?.preventDefault?.(); broken = true; close(); finish(null); };
     const timer = setTimeout(fail, 8000);
     try {
-      worker ??= new Worker("./storage.js?v=ink44", {type:"module"});
+      worker ??= new Worker("./storage.js?v=ink45", {type:"module"});
       worker.onerror = worker.onmessageerror = fail;
       worker.onmessage = ({data}) => finish(data?.page ? data : null);
       worker.postMessage({cover:id});
@@ -566,7 +584,7 @@ export function inkSaver(database, book, report) {
       };
       const timeout = setTimeout(fallback, 4000);
       try {
-        worker ??= new Worker("./storage.js?v=ink44", {type:"module"});
+        worker ??= new Worker("./storage.js?v=ink45", {type:"module"});
         worker.onerror = worker.onmessageerror = fallback;
         worker.onmessage = ({data}) => {
           clearTimeout(timeout);

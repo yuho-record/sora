@@ -1,4 +1,4 @@
-import { strokePaths, pageSize, paperColors, paperTone, dotStep, drawPhoto } from "./ink.js?v=ink44";
+import { strokePaths, pageSize, paperColors, paperTone, dotStep, drawPhoto } from "./ink.js?v=ink45";
 
 const num = (x) => {
   if (!Number.isFinite(x) || Math.abs(x) > 1e8) throw Error("Invalid geometry");
@@ -183,6 +183,8 @@ async function background(page, source, w, h, read, flat = false) {
       c.beginPath();
       c.rect(0, top, right, bottom - top);
       c.clip();
+      // 切り抜きの枠を残すと、PDFの最初の形と合体して、塗る所が入れ替わったり全部白くなったりする。
+      c.beginPath();
       c.translate(0, top);
       await source.render({
         canvasContext: c,
