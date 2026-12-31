@@ -25,7 +25,7 @@ function show(db,b){
  btn.onclick=async()=>{
   btn.disabled=true
   try{
-   const {pack}=await import("./backup.js?v=ink48")
+   const {pack}=await import("./backup.js?v=ink49")
    const lost=new Set(),papers=new Set([b.pdf,...(b.more||[]).map(m=>m.id)])
    const file=await pack([b],async id=>{
     const kept=await read(db,"files",id).catch(()=>null)
