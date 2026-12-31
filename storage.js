@@ -98,6 +98,25 @@ function renewed(b, id, fresh) {
 
 // ノートのゴミ箱。専用のフォルダ名で表し、保存の形は変えない。前の版ではふつうのフォルダに見える。
 export const bin = "ゴミ箱";
+// スタンプのノートは、いつもこのフォルダか、その中に入れる。これも専用のフォルダ名で表す。
+export const stampShelf = "スタンプ";
+export const inStampShelf = (name) => typeof name === "string" && (name === stampShelf || name.startsWith(stampShelf + " › "));
+// 外にあるスタンプのノートを入れる。日付も版も変えない。別の画面で開いたままでも、競合の写しを作らせないため。
+// その画面の保存で外へ戻っても、次に一覧を開いた時にまた入る。
+export function gatherStamps(database, ids) {
+  return new Promise((resolve, reject) => {
+    const tx = database.transaction("books", "readwrite"), store = tx.objectStore("books");
+    for (const id of ids) {
+      const read = store.get(id);
+      read.onsuccess = () => {
+        const b = read.result;
+        if (b?.stamps === true && b.folder !== bin && !inStampShelf(b.folder)) store.put({ ...b, folder: stampShelf }, id);
+      };
+    }
+    tx.onabort = () => reject(tx.error || Error("保存失敗"));
+    tx.oncomplete = () => resolve();
+  });
+}
 // ゴミ箱のノートを完全に消す。list は [id, 版]。見ていた時から変わっていたら、1冊も消さない。
 // 写真とPDFは、残るノート（そのゴミ箱のページも）が1か所でも使っていれば残す。
 // spared は、ほかのノートの「前の状態」が使っている写真とPDF。読み取れなかった時は null を渡し、1点も消さない。
@@ -171,7 +190,7 @@ export function keepStamp(database, id, page, fresh, title = "スタンプ") {
   return new Promise((resolve, reject) => {
     const tx = database.transaction("books", "readwrite"), store = tx.objectStore("books");
     const stamp = { revision: crypto.randomUUID(), time: Date.now() };
-    const create = () => store.add({ id: fresh, title, stamps: true, pages: [page], ...stamp }, fresh);
+    const create = () => store.add({ id: fresh, title, stamps: true, folder: stampShelf, pages: [page], ...stamp }, fresh);
     if (!id) create();
     else {
       const read = store.get(id);
@@ -523,7 +542,7 @@ export function listBooks(link, stop) {
     const began = Date.now();
     const watch = setInterval(() => { if (stop?.now || Date.now() - began > 15000) finish(); }, 100);
     try {
-      worker = new Worker("./storage.js?v=ink50", {type:"module"});
+      worker = new Worker("./storage.js?v=ink51", {type:"module"});
       worker.onerror = worker.onmessageerror = (event) => { event.preventDefault?.(); finish(); };
       worker.onmessage = ({data}) => finish(Array.isArray(data?.rows) ? data : null);
       worker.postMessage({list:true});
@@ -552,7 +571,7 @@ export function coverReader(link) {
     const fail = (event) => { event?.preventDefault?.(); broken = true; close(); finish(null); };
     const timer = setTimeout(fail, 8000);
     try {
-      worker ??= new Worker("./storage.js?v=ink50", {type:"module"});
+      worker ??= new Worker("./storage.js?v=ink51", {type:"module"});
       worker.onerror = worker.onmessageerror = fail;
       worker.onmessage = ({data}) => finish(data?.page ? data : null);
       worker.postMessage({cover:id});
@@ -597,7 +616,7 @@ export function inkSaver(database, book, report) {
       };
       const timeout = setTimeout(fallback, 4000);
       try {
-        worker ??= new Worker("./storage.js?v=ink50", {type:"module"});
+        worker ??= new Worker("./storage.js?v=ink51", {type:"module"});
         worker.onerror = worker.onmessageerror = fallback;
         worker.onmessage = ({data}) => {
           clearTimeout(timeout);

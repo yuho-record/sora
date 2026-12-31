@@ -1,4 +1,4 @@
-import { strokePaths, landing, landingView, landingWait, entryTip, batchPressure, pageSize, paperColors, paperTone, dotStep, cropOf, imageFrame, drawPhoto, tidyShape, denseLine } from "./ink.js?v=ink50";
+import { strokePaths, landing, landingView, landingWait, entryTip, batchPressure, pageSize, paperColors, paperTone, dotStep, cropOf, imageFrame, drawPhoto, tidyShape, denseLine } from "./ink.js?v=ink51";
 import { addRef, keepStamp,
   moveStamp,
   commitBook,
@@ -7,9 +7,9 @@ import { addRef, keepStamp,
   inkSaver,
   listBooks,
   editions,
-  matchesLibrary, fileBooks, bin, purgeBooks, copyBooks,
-  nameBook, historyOf, historyFiles, forgetHistory, clearHistory, openPast } from "./storage.js?v=ink50";
-const backup = () => import("./backup.js?v=ink50");
+  matchesLibrary, fileBooks, bin, stampShelf, inStampShelf, gatherStamps, purgeBooks, copyBooks,
+  nameBook, historyOf, historyFiles, forgetHistory, clearHistory, openPast } from "./storage.js?v=ink51";
+const backup = () => import("./backup.js?v=ink51");
 const $ = (id) => document.getElementById(id);
 // 窓を開く。Safariは中の最初のボタンに枠を付けるので、選ばれているように見えないよう、窓そのものを選んでおく。
 function present(dialog) {
@@ -459,10 +459,24 @@ async function library(quick = false) {
     await new Promise((resolve) => setTimeout(resolve, 50));
     if (own.now) return;
   }
-  let result;
+  let result, gathered = false;
   try {
     result = await listBooks(steadyLink, own);
     if (own.now) return own.end?.();
+    // スタンプのノートが「スタンプ」の外にあれば、まとめて入れる。前の版で作った物が、ここで1回だけ動く。
+    const stray = cutPage || awayCut ? [] : result.rows.filter((row) => row.stamps && row.folder !== bin && !inStampShelf(row.folder));
+    if (stray.length) {
+      const link = await steadyLink().catch(() => null);
+      if (own.now) return own.end?.();
+      try {
+        await gatherStamps(link, stray.map((row) => row.id));
+        // 出ていったフォルダは、空のまま残す（fileInto と同じ）。
+        keepFolders([...keptFolders(), ...stray.map((row) => row.folder).filter(Boolean)]);
+        for (const row of stray) row.folder = stampShelf;
+        gathered = true;
+      } catch { /* 入れられなくても、一覧はそのまま出す。次に開いた時にもう一度試す。 */ }
+      if (own.now) return own.end?.();
+    }
     checking = null;
     keeping = own;
   } catch {
@@ -487,6 +501,7 @@ async function library(quick = false) {
     );
 
   if (!known || JSON.stringify(known) !== JSON.stringify(rows)) showRows(rows);
+  if (gathered) shelfNote("スタンプのノートを、「スタンプ」フォルダにまとめました。");
   if (!failed)
     tellLibrary(rows.length
       ? outside(rows) + "冊 ・ この端末内に保存"
@@ -719,6 +734,7 @@ function findBooks() {
   $("folderMore").hidden = $("upFolder").hidden = !inside;
   // 何も無い時は、次にできることを真ん中に出す。
   const empty = !cards.size || n || tiles && !words.length ? null : words.length ? ["「" + $("find").value.trim() + "」は見つかりません", "題名の一部でも探せます。"]
+    : shelf === stampShelf ? ["「スタンプ」は空です", "ノートの中で、投げ縄で選び、出てくる帯の判子の絵（スタンプに登録）を押すと、ここに入ります。"]
     : !shelf ? ["ここにはノートがありません", "フォルダに入れていないノートが、ここに並びます。"]
     : ["「" + leafOf(shelf) + "」は空です", "ここで「すぐ書く」か「新規ノート」を押すと、この中にできます。ほかのノートは、長押しして左のフォルダへ運べます。"];
   $("hollow").hidden = !empty;
@@ -751,8 +767,9 @@ function folderNames() {
   const names = new Set();
   for (let name of [...keptFolders(), ...[...cards.values()].map((row) => row.folder)])
     for (; name && name !== bin; name = parentOf(name)) names.add(name);
-  // 親のすぐ下に子が続く順。「2学期」は「10学期」より前。
+  // 親のすぐ下に子が続く順。「2学期」は「10学期」より前。スタンプのフォルダは、ふだんのフォルダの後ろ。
   return [...names].sort((a, b) => {
+    if (inStampShelf(a) !== inStampShelf(b)) return inStampShelf(a) ? 1 : -1;
     const x = a.split(sep), y = b.split(sep);
     for (let i = 0; i < Math.min(x.length, y.length); i++) {
       const d = x[i].localeCompare(y[i], "ja", { numeric: true }) || (x[i] < y[i] ? -1 : x[i] > y[i] ? 1 : 0);
@@ -826,16 +843,16 @@ function showFolders() {
   // 選んでいる間は、いつも見える帯の中に「完了」を置く。
   $(sorting ? "shelfTools" : "finder").append(organize);
   $("folders").classList.toggle("deep", !!branches.length);
-  $("folders").replaceChildren(chip("ホーム", ""), ...names.filter((name) => !hidden(name)).map(branch),
-    ...(names.length ? [chip("すべてのノート", null)] : []), ...(binned ? [chip("ゴミ箱", bin, binned)] : []), fresh);
+  $("folders").replaceChildren(chip("ホーム", ""), ...names.filter((name) => !inStampShelf(name) && !hidden(name)).map(branch),
+    ...(names.length ? [chip("すべてのノート", null)] : []), ...names.filter((name) => inStampShelf(name) && !hidden(name)).map(branch), ...(binned ? [chip("ゴミ箱", bin, binned)] : []), fresh);
   $("folders").scrollTop = scrolled;
   const inside = !!shelf && shelf !== bin, up = $("upFolder");
   up.lastChild.textContent = inside ? leafOf(parentOf(shelf)) || "ホーム" : "";
   up.dataset.into = inside ? parentOf(shelf) : "";
   up.onclick = () => look(parentOf(shelf));
-  // 見ている所のすぐ中にあるフォルダを、ノートの前に札で並べる。
+  // 見ている所のすぐ中にあるフォルダを、ノートの前に札で並べる。「スタンプ」は、ゴミ箱と同じで左の列にだけ出す。
   for (const el of [...$("grid").querySelectorAll(".tile")]) el.remove();
-  $("grid").prepend(...(shelf === null || shelf === bin ? [] : names.filter((name) => parentOf(name) === shelf)).map((name) => {
+  $("grid").prepend(...(shelf === null || shelf === bin ? [] : names.filter((name) => parentOf(name) === shelf && name !== stampShelf)).map((name) => {
     const b = document.createElement("button"), face = document.createElement("span"), title = document.createElement("strong"), what = document.createElement("small");
     const notes = rows.filter((row) => row.folder === name).length, more = names.filter((v) => parentOf(v) === name).length;
     b.className = "tile";
@@ -874,11 +891,16 @@ const iconOf = (name) => {
   i.dataset.lucide = name;
   return i;
 };
+// スタンプのノートは、いつも「スタンプ」の中に置く。それが入っているフォルダも、外へは出さない。
+const holdsStamps = (name) => name === stampShelf || [...cards.values()].some((row) => row.stamps && within(row.folder, name));
+const stampsOnly = (rows, folders) => rows.length + folders.length > 0 && rows.every((row) => row.stamps) && folders.every(holdsStamps);
+const rowsOf = (ids) => [...cards.values()].filter((row) => ids.includes(row.id));
 // 行き先の一覧で、選んでも何も起きない所（見出し・もう入っている所・自分の中）は薄くして、押せなくする。
 function greyPlaces(select, rows, folders) {
+  const stay = stampsOnly(rows, folders);
   for (const o of select.options) {
     const to = o.value === "-" ? "" : o.value.slice(1);
-    o.disabled = !o.value || o.value !== "+" && (folders.some((name) => within(to, name)) ||
+    o.disabled = !o.value || o.value !== "+" && (stay && !inStampShelf(to) || folders.some((name) => within(to, name)) ||
       rows.every((row) => (row.folder || "") === to) && folders.every((name) => parentOf(name) === to));
   }
 }
@@ -923,6 +945,10 @@ function canFile() {
 // folders は、この後に残すフォルダの名前。渡さない時は、ノートが出ていったフォルダも空のまま残す。
 async function fileInto(places, text, undoing = false, folders = null) {
   if (!canFile()) return false;
+  for (const row of rowsOf([...places.keys()])) {
+    const to = places.get(row.id);
+    if (row.stamps && to !== bin && !inStampShelf(to)) places.set(row.id, stampShelf);
+  }
   const before = new Map([...cards.values()].filter((row) => places.has(row.id)).map((row) => [row.id, row.folder || ""]));
   before.folders = keptFolders();
   const names = folders || [...before.folders, ...[...before.values()].filter((name) => name && name !== bin)];
@@ -948,6 +974,7 @@ async function fileInto(places, text, undoing = false, folders = null) {
 async function moveFolders(moves, text, ids = [], into = "") {
   if (!canFile()) return;
   const names = folderNames(), inside = names.filter((name) => moves.some(([from]) => within(name, from))), to = moves.map((v) => v[1]);
+  if (to.includes(stampShelf)) return shelfNote("「スタンプ」は、スタンプ用に決まったフォルダの名前です。");
   if (new Set(to).size < to.length || to.some((name) => names.includes(name))) return shelfNote("同じ名前のフォルダがあります。");
   if (moves.some(([from, next]) => Math.max(...inside.filter((name) => within(name, from)).map(depthOf)) - depthOf(from) + depthOf(next) > deepest)) return shelfNote("フォルダは" + deepest + "段までです。");
   const change = (name) => {
@@ -966,14 +993,24 @@ const moveFolder = (from, to, text) => moveFolders([[from, to]], text);
 // 選んだノートとフォルダを、まとめて移す。into は行き先のフォルダ。"" はホーム、bin はゴミ箱。
 function relocate(ids, folders, into) {
   if (into === bin) return throwAway(ids, folders);
+  let tail = "";
+  if (!inStampShelf(into)) {
+    const stay = rowsOf(ids).filter((row) => row.stamps).map((row) => row.id), held = folders.filter(holdsStamps);
+    if (stay.length + held.length) {
+      ids = ids.filter((id) => !stay.includes(id));
+      folders = folders.filter((name) => !held.includes(name));
+      if (!ids.length && !folders.length) return shelfNote("スタンプのノートは、いつも「スタンプ」フォルダに入ります。");
+      tail = "スタンプのノートは「スタンプ」に残しました。";
+    }
+  }
   if (folders.some((name) => within(into, name))) return shelfNote("自分の中のフォルダには入れられません。");
   const place = into ? "「" + leafOf(into) + "」" : "", tops = folders.filter((name) => parentOf(name) !== into);
   const moving = [...cards.values()].filter((row) => ids.includes(row.id) && (row.folder || "") !== into).map((row) => row.id);
   if (!moving.length && !tops.length) return shelfNote(folders.length || !into ? "もうそこにあります。" : "もう" + place + "に入っています。");
   shut.delete(into);
-  if (!tops.length) return fileInto(new Map(moving.map((id) => [id, into])), moving.length + "冊を" + (into ? place + "に移しました。" : "フォルダから出しました。"));
+  if (!tops.length) return fileInto(new Map(moving.map((id) => [id, into])), moving.length + "冊を" + (into ? place + "に移しました。" : "フォルダから出しました。") + tail);
   const what = moving.length ? moving.length + "冊とフォルダ" + tops.length + "つを" : tops.length > 1 ? "フォルダ" + tops.length + "つを" : "「" + leafOf(tops[0]) + "」を";
-  return moveFolders(tops.map((name) => [name, under(into, leafOf(name))]), what + (into ? place + "の中に移しました。" : "いちばん上に出しました。"), moving, into);
+  return moveFolders(tops.map((name) => [name, under(into, leafOf(name))]), what + (into ? place + "の中に移しました。" : "いちばん上に出しました。") + tail, moving, into);
 }
 // 行き先を選んだら、すぐ移す。直後なら「元に戻す」で戻せる。
 $("shelfTo").onchange = () => {
@@ -1001,7 +1038,10 @@ function itemMenu(what, x, y) {
   picked = what;
   $("menuTitle").textContent = row ? row.title : leafOf(what.folder);
   $("menuCopy").hidden = $("menuPast").hidden = !row;
-  $("shelfDissolve").hidden = !!row;
+  // 「スタンプ」は決まったフォルダ。できるのは、中のノートごとゴミ箱に入れることだけ。
+  const fixed = what.folder === stampShelf;
+  $("shelfRename").hidden = $("menuTo").parentElement.hidden = fixed;
+  $("shelfDissolve").hidden = !!row || fixed;
   $("menuBinLabel").textContent = row ? "ゴミ箱に入れる" : "中のノートごとゴミ箱に入れる";
   $("menuTo").value = "";
   greyPlaces($("menuTo"), row ? [row] : [], row ? [] : [what.folder]);
@@ -1035,7 +1075,7 @@ $("shelfRename").onclick = () => {
   rename(picked);
 };
 async function rename({ row, folder: from }) {
-  if (filing || !row && (!from || from === bin)) return;
+  if (filing || !row && (!from || from === bin || from === stampShelf)) return;
   if (row) {
     const answer = await ask("ノートの名前を変える", [], row.title, null, false, "変える");
     if (!answer || filing || answer[0] === row.title || $("home").hidden) return;
@@ -1067,10 +1107,11 @@ async function nameNote(id, title, was, undoing = false) {
 $("shelfDissolve").onclick = async () => {
   $("folderMenu").close();
   const from = picked.folder;
-  if (!from || from === bin || !canFile()) return;
+  if (!from || from === bin || from === stampShelf || !canFile()) return;
   // 中のノートとフォルダは、1つ上へ出す。
   const was = shelf, up = parentOf(from), change = (name) => name === from ? up : within(name, from) ? under(up, name.slice(from.length + sep.length)) : name;
   const inside = folderNames().filter((name) => within(name, from));
+  if (inside.some((name) => name !== from && change(name) === stampShelf)) return shelfNote("「スタンプ」は、スタンプ用に決まったフォルダの名前です。中のフォルダの名前を変えてから、なくしてください。");
   if (shelf) shelf = change(shelf);
   if (await fileInto(new Map([...cards.values()].filter((row) => within(row.folder, from)).map((row) => [row.id, change(row.folder)])),
     "「" + leafOf(from) + "」をなくしました。ノートは残っています。", false, [...keptFolders(), ...inside].map(change).filter(Boolean))) return;
@@ -1208,19 +1249,22 @@ $("shelfUndo").onclick = () => typeof unfile === "function" ? unfile() : fileInt
 async function newFolder(ids = [], folders = []) {
   if (filing) return;
   $("title").placeholder = "フォルダの名前";
-  const inside = shelf && shelf !== bin && depthOf(shelf) < deepest ? shelf : "";
-  const answer = await ask("フォルダを作る", inside ? ["「" + leafOf(inside) + "」の中に作る", "いちばん上に作る"] : [], "", null, false, "作る");
-  const leaf = folderName($("title").value), name = leaf && under(answer?.[1] === 0 ? inside : "", leaf);
+  // スタンプだけを入れるフォルダは、「スタンプ」の中に作る。
+  const stay = stampsOnly(rowsOf(ids), folders), seen = shelf && shelf !== bin && depthOf(shelf) < deepest ? shelf : "";
+  const inside = stay && !inStampShelf(seen) ? stampShelf : seen;
+  const answer = await ask(stay ? "「" + leafOf(inside) + "」の中にフォルダを作る" : "フォルダを作る", inside && !stay ? ["「" + leafOf(inside) + "」の中に作る", "いちばん上に作る"] : [], "", null, false, "作る");
+  const leaf = folderName($("title").value), name = leaf && under(stay || answer?.[1] === 0 ? inside : "", leaf);
   $("title").placeholder = "ノート名";
   if (!answer) return;
   if (!leaf) return shelfNote("名前が無いため、フォルダは作っていません。");
   if (leaf === bin) return shelfNote("「ゴミ箱」はフォルダの名前に使えません。");
   const known = folderNames().includes(name);
+  if (name === stampShelf && !known) return shelfNote("「スタンプ」は、スタンプを登録すると自動でできます。");
   if (folders.length) {
     if (known) return shelfNote("同じ名前のフォルダがあります。");
     return relocate(ids, folders, name);
   }
-  if (ids.length) return fileInto(new Map(ids.map((id) => [id, name])), ids.length + "冊を「" + leaf + "」に移しました。");
+  if (ids.length) return relocate(ids, [], name);
   if (known) return shelfNote("同じ名前のフォルダがあります。");
   keepFolders([...keptFolders(), name]);
   shut.delete(parentOf(name));
@@ -1306,6 +1350,8 @@ sweepable($("grid"), $("home"), () => (sorting || shelf === bin) && !filing ? [.
   };
   // 入れられるのは、左の列の行と、右に並ぶフォルダの札と、親へ戻るボタン。
   const spots = () => [...$("home").querySelectorAll("[data-into]")].filter((b) => !b.hidden);
+  // スタンプのノートを持ち上げている間の、「スタンプ」の外。
+  const out = (b) => lift.stay && b.id !== "newFolder" && b.dataset.into !== bin && !inStampShelf(b.dataset.into);
   const targetAt = (x, y) => spots().find((b) => bar.contains(b) === holds(bar, x, y) && holds(b, x, y));
   // フォルダが多い時は、上か下の端に近づけると送る。
   let slide = 0;
@@ -1345,7 +1391,8 @@ sweepable($("grid"), $("home"), () => (sorting || shelf === bin) && !filing ? [.
     $("home").classList.add("dropping");
     // もう入っている所と、自分の中には、入れられる印を出さない。
     const homes = new Set([...[...cards.values()].filter((v) => ids.includes(v.id)).map((v) => v.folder || ""), ...folders.map(parentOf)]);
-    for (const b of spots()) b.classList.toggle("same", b.id !== "newFolder" && (homes.size === 1 && homes.has(b.dataset.into) || folders.some((name) => within(b.dataset.into, name))));
+    lift.stay = stampsOnly(rowsOf(ids), folders);
+    for (const b of spots()) b.classList.toggle("same", b.id !== "newFolder" && (out(b) || homes.size === 1 && homes.has(b.dataset.into) || folders.some((name) => within(b.dataset.into, name))));
     follow(x, y);
   }
   function follow(x, y) {
@@ -1355,7 +1402,7 @@ sweepable($("grid"), $("home"), () => (sorting || shelf === bin) && !filing ? [.
     if (Math.hypot(x - lift.startX, y - lift.startY) > 8) lift.moved = true;
     Object.assign(lift, { x, y });
     const over = targetAt(x, y), into = over?.dataset.into;
-    going.textContent = !lift.moved ? "" : !over ? "フォルダの上へ" : over.id === "newFolder" ? "新しいフォルダへ" : over.matches(".same") ? "" : "→ " + (into ? leafOf(into) : "ホーム");
+    going.textContent = !lift.moved ? "" : !over ? "フォルダの上へ" : over.id === "newFolder" ? "新しいフォルダへ" : out(over) ? "ここには入りません" : over.matches(".same") ? "" : "→ " + (into ? leafOf(into) : "ホーム");
     for (const b of spots()) b.classList.toggle("over", b === over && !b.matches(".same"));
     slide ||= requestAnimationFrame(roll);
   }
@@ -4631,6 +4678,7 @@ function drawKnob() {
 }
 // スタンプは「スタンプ」という普通のノートに、1ページに1個ためる。全冊ZIPの控えに入り、
 // 並べ替え・削除・ゴミ箱もそのまま使える。目印は book.stamps だけで、名前を変えてもよい。グループ1つがノート1冊。
+// 置き場はいつも「スタンプ」フォルダ（storage.js の stampShelf）。
 const stampPanel = document.createElement("div");
 stampPanel.id = "stampPanel";
 stampPanel.hidden = true;
@@ -9339,7 +9387,7 @@ async function exportCurrent(asPDF) {
     const options = { ...exportOptions(), current: doc };
     const name = filename(snapshot.title);
     if (asPDF) {
-      const { portablePDF } = await import("./portable.js?v=ink50");
+      const { portablePDF } = await import("./portable.js?v=ink51");
       const file = await portablePDF(snapshot, readFile, {
         ...options,
         onPage: (n, total) => options.progress(1, 1, n, total),
@@ -9390,7 +9438,7 @@ async function exportPages(list, images) {
     const snapshot = structuredClone({ ...book, pages: list.map((i) => book.pages[i]) });
     const options = { ...exportOptions(), current: doc,
       onPage: (n, total) => (notice.textContent = n + " / " + total + " ページを準備中…") };
-    const { portablePDF, portableImages } = await import("./portable.js?v=ink50");
+    const { portablePDF, portableImages } = await import("./portable.js?v=ink51");
     const title = filename(snapshot.title), ranges = pageRanges(list);
     const name = title + "（" + (ranges.length > 24 ? list.length + "ページ分" : ranges + "ページ") + "）";
     if (!images) return await savePDF(await portablePDF(snapshot, readFile, options), name + ".pdf");
@@ -9638,7 +9686,10 @@ $("restore").onclick = () =>
       if (choice[1]) data = (await backup()).selectCopy(data, choice[1] - 1);
     }
     // ゴミ箱にあったノートも、復元した時は一覧に出す。
-    for (const b of data.books) if (b.folder === bin) delete b.folder;
+    for (const b of data.books) {
+      if (b.folder === bin) delete b.folder;
+      if (b.stamps === true && !inStampShelf(b.folder)) b.folder = stampShelf;
+    }
     // 同じ題名のノートが無ければ、元の題名のまま戻す。端末やアイコンを替えた時に、全部のノートへ「（復元コピー）」が付かない。
     const titles = new Set([...cards.values()].map((v) => v.title));
     for (const b of data.books) {
