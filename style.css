@@ -841,45 +841,45 @@ footer > * {
 #paperSettings {
   min-width: 56px;
 }
-#modal:has(#paperOptions:not([hidden])) {
+#modal:has(:is(#paperOptions, #pdfPlace):not([hidden])) {
   width: min(438px, 95vw);
   max-height: 94dvh;
   padding: clamp(14px, 4vw, 24px);
 }
-#paperOptions:not([hidden]) {
+:is(#paperOptions, #pdfPlace):not([hidden]) {
   display: grid;
   gap: 16px;
 }
-#paperOptions fieldset {
+:is(#paperOptions, #pdfPlace) fieldset {
   border: 0;
   padding: 0;
   margin: 0;
   min-width: 0;
 }
-#paperOptions legend {
+:is(#paperOptions, #pdfPlace) legend {
   padding: 0 0 7px;
   color: var(--sub);
   font-size: 14px;
   font-weight: 600;
 }
-#paperOptions fieldset > div {
+:is(#paperOptions, #pdfPlace) fieldset > div {
   display: flex;
   gap: 8px;
 }
-#paperOptions label {
+:is(#paperOptions, #pdfPlace) label {
   -webkit-tap-highlight-color: transparent;
   flex: 1;
   position: relative;
   cursor: pointer;
 }
-#paperOptions input {
+:is(#paperOptions, #pdfPlace) input {
   position: absolute;
   inset: 0;
   margin: 0;
   height: 100%;
   opacity: 0;
 }
-#paperOptions span {
+:is(#paperOptions, #pdfPlace) span {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -889,16 +889,26 @@ footer > * {
   border: 1px solid var(--edge);
   font-size: 15px;
 }
-#paperOptions :checked + span {
+:is(#paperOptions, #pdfPlace) :checked + span {
   border-color: var(--accent);
   box-shadow: inset 0 0 0 1px var(--accent);
   background: var(--weak);
   color: var(--accent);
   font-weight: 600;
 }
-#paperOptions :focus-visible + span {
+:is(#paperOptions, #pdfPlace) :focus-visible + span {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+/* 入れ先を替えると窓が伸び縮みする。上の端を止めておかないと、押した所に別の欄がずれてきて、iPadではその欄まで押したことになる。 */
+#modal:has(#pdfPlace:not([hidden])) {
+  margin-top: 10%;
+}
+#pdfHint:not([hidden]) {
+  display: block;
+  margin-top: 6px;
+  color: var(--sub);
+  font-size: 13px;
 }
 #paperOptions [name=tone] + span {
   flex-direction: column;

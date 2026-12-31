@@ -1,4 +1,4 @@
-import { strokePaths, landing, landingView, landingWait, entryTip, batchPressure, pageSize, paperColors, paperTone, dotStep, cropOf, imageFrame, drawPhoto, tidyShape, denseLine } from "./ink.js?v=ink45";
+import { strokePaths, landing, landingView, landingWait, entryTip, batchPressure, pageSize, paperColors, paperTone, dotStep, cropOf, imageFrame, drawPhoto, tidyShape, denseLine } from "./ink.js?v=ink46";
 import { addRef, keepStamp,
   moveStamp,
   commitBook,
@@ -8,8 +8,8 @@ import { addRef, keepStamp,
   listBooks,
   editions,
   matchesLibrary, fileBooks, bin, purgeBooks, copyBooks,
-  historyOf, historyFiles, forgetHistory, clearHistory, openPast } from "./storage.js?v=ink45";
-const backup = () => import("./backup.js?v=ink45");
+  historyOf, historyFiles, forgetHistory, clearHistory, openPast } from "./storage.js?v=ink46";
+const backup = () => import("./backup.js?v=ink46");
 const $ = (id) => document.getElementById(id);
 // 2画面の時は、使っている側の面を指す。
 let desk = $("desk"),
@@ -95,7 +95,7 @@ function finerInput() {
     sizes.textContent = `html{-webkit-text-size-adjust:${textAdjust}}main{padding:16px 24px ${5 * h}px}
       dialog{max-height:${92 * h}px}#lassoMenu{max-width:${100 * w - 24}px}
       #overviewDialog,#trashDialog{width:${Math.min(920, 94 * w)}px;height:${Math.min(840, 88 * h)}px}
-      #modal:has(#paperOptions:not([hidden])){width:${Math.min(438, 95 * w)}px;max-height:${94 * h}px}
+      #modal:has(:is(#paperOptions,#pdfPlace):not([hidden])){width:${Math.min(438, 95 * w)}px;max-height:${94 * h}px}
       #tools{--part:${100 * w > 800 ? 9 : 0}px}`;
   }
   function restore() {
@@ -1290,14 +1290,14 @@ function pick(accept, fn) {
   f.value = "";
   f.accept = accept;
   f.onchange = () => {
-    if (f.files[0])
-      fn(f.files[0]).catch(() => {
-        makeRoom();
-        alert("読み込めません。ファイル形式と空き容量を確認してください。");
-      });
+    if (f.files[0]) takeFile(fn, f.files[0]);
   };
   f.click();
 }
+const takeFile = (fn, f) => fn(f).catch(() => {
+  makeRoom();
+  alert("読み込めません。ファイル形式と空き容量を確認してください。");
+});
 async function pdf(file, quiet = false) {
   const lib = await import("./pdf.min.mjs");
   lib.GlobalWorkerOptions.workerSrc = new URL(
@@ -1354,13 +1354,55 @@ async function bookPDF(b, quiet = false, first = null, read = (id) => db("files"
     },
   };
 }
+// PDFの入れ先を選ぶ欄。一覧からは新しいノートか今あるノート、ノートの中からは場所だけを選ぶ。
+const pdfPlace = document.createElement("div");
+pdfPlace.id = "pdfPlace";
+pdfPlace.hidden = true;
+pdfPlace.innerHTML = '<fieldset id="pdfInto"><legend>入れ先</legend><div><label><input type="radio" name="into" value="new"><span>新しいノート</span></label>' +
+  '<label><input type="radio" name="into" value="old"><span>今あるノートに足す</span></label></div></fieldset>' +
+  '<select id="pdfNote" aria-label="足すノート"></select>' +
+  '<fieldset id="pdfSpot"><legend>場所</legend><div><label><input type="radio" name="spot" value="first"><span>先頭</span></label>' +
+  '<label><input type="radio" name="spot" value="next"><span id="pdfNext"></span></label>' +
+  '<label><input type="radio" name="spot" value="last"><span>最後</span></label></div><small id="pdfHint">「続き」は、最後に開いていたページのすぐ次。</small></fieldset>';
+$("title").before(pdfPlace);
+// 足せるノート。最近開いた順に並べ、開いたことの無いものは日付の新しい順に続ける。
+function notesToJoin() {
+  const seen = readPlaces().map((p) => p[0]), turn = (b) => (seen.indexOf(b.id) + 1) || Infinity;
+  return [...cards.values()].filter((b) => !b.stamps && b.folder !== bin)
+    .sort((a, b) => (turn(a) === turn(b) ? b.time - a.time : turn(a) - turn(b)));
+}
+async function askPDF(name) {
+  const home = name !== undefined, notes = home ? notesToJoin() : [], fields = $("form").elements;
+  const asked = ask(home ? "PDFを読み込む" : "PDFのページを入れる",
+    ["元のページ比率", "A4 横・左に配置 ＋ 右に白紙", "A4 横・左に配置 ＋ 右にドット方眼"], name);
+  fields.into.value = home ? "new" : "old";
+  fields.spot.value = "next";
+  $("pdfInto").hidden = !notes.length;
+  $("pdfNote").replaceChildren(...notes.map((b) => new Option(b.title, b.id)));
+  $("pdfNext").textContent = home ? "続き" : "このページの次";
+  const tell = pdfPlace.onchange = () => {
+    const old = fields.into.value === "old";
+    $("title").hidden = old;
+    $("pdfNote").hidden = !home || !old;
+    $("pdfHint").hidden = !home;
+    $("pdfSpot").hidden = !old;
+  };
+  tell();
+  pdfPlace.hidden = false;
+  const choice = await asked;
+  pdfPlace.hidden = true;
+  return choice && { title: choice[0], kind: choice[1], spot: fields.spot.value,
+    into: home && fields.into.value === "old" ? $("pdfNote").value : null };
+}
 // 開いているノートに、PDFのページを足す。元のPDFはそのまま持ち、書いたページは動かさない。
 async function addPDF(f) {
   if (!ready || inserting || $("editor").inert || document.querySelector("dialog[open]")) return;
+  const v = version, choice = await askPDF();
+  if (choice && v === version) await putPDF(f, choice);
+}
+async function putPDF(f, { spot, kind }) {
+  if (!canUseClipboard()) return;
   const v = version;
-  const kinds = ["元のページ比率", "A4 横・左に配置 ＋ 右に白紙", "A4 横・左に配置 ＋ 右にドット方眼"];
-  const choice = await ask("PDFのページを入れる", [...kinds.map((s) => "このページの次に ・ " + s), ...kinds.map((s) => "最後に ・ " + s)]);
-  if (!choice || v !== version || !canUseClipboard()) return;
   inserting = true;
   finish();
   $("editor").inert = true;
@@ -1368,8 +1410,8 @@ async function addPDF(f) {
   try {
     d = await pdf(f);
     if (!(await writer.flush()) || writer.dirty || v !== version) throw Error();
-    const key = uid(), start = doc ? await doc.end() : 0, kind = choice[1] % 3;
-    at = choice[1] < 3 ? index + 1 : book.pages.length;
+    const key = uid(), start = doc ? await doc.end() : 0;
+    at = spot === "first" ? 0 : spot === "next" ? index + 1 : book.pages.length;
     const fresh = Array.from({ length: d.numPages }, (_, i) => ({ ...blank(kind === 2), num: start + i + 1, margin: !!kind }));
     const joined = doc ? { more: [...(book.more || []), { id: key, at: start }] } : { pdf: key };
     savedState("saving");
@@ -1394,48 +1436,64 @@ async function addPDF(f) {
   }
   await show(at);
 }
-$("pdf").onclick = () =>
-  pick("application/pdf", async (f) => {
-    const a = await ask(
-      "PDFを読み込む",
-      [
-        "元のページ比率で開く",
-        "A4 横・左に配置 ＋ 右に白紙",
-        "A4 横・左に配置 ＋ 右にドット方眼",
-      ],
-      f.name.replace(/\.pdf$/i, ""),
-    );
-    if (!a) return;
-    if (loading || !$("editor").hidden) return;
-    $("home").inert = true;
+$("pdf").onclick = () => pick("application/pdf", importPDF);
+async function importPDF(f) {
+  const a = await askPDF(f.name.replace(/\.pdf$/i, ""));
+  if (!a) return;
+  if (loading || !$("editor").hidden) return;
+  if (a.into) {
+    // 開くと、最後に開いていたページが出る。「続き」はその次になる。
+    await openBook({ id: a.into });
+    if ($("editor").hidden) return;
+    if (book.id !== a.into || !ready) throw Error();
+    return await putPDF(f, a);
+  }
+  $("home").inert = true;
+  try {
+    const d = await pdf(f),
+      key = uid();
+    const note = {
+      id: uid(),
+      title: a.title,
+      ...(shelf && shelf !== bin ? { folder: shelf } : {}),
+      pdf: key,
+      pages: Array.from({ length: d.numPages }, (_, i) => ({
+        ...blank(a.kind === 2),
+        num: i + 1,
+        margin: !!a.kind,
+      })),
+    };
     try {
-      const d = await pdf(f),
-        key = uid();
-      const note = {
-        id: uid(),
-        title: a[0],
-        ...(shelf && shelf !== bin ? { folder: shelf } : {}),
-        pdf: key,
-        pages: Array.from({ length: d.numPages }, (_, i) => ({
-          ...blank(a[1] === 2),
-          num: i + 1,
-          margin: !!a[1],
-        })),
-      };
-      try {
-        const { meta } = await commitBook(await steadyLink(), note, {
-          id: key,
-          blob: f,
-        });
-        await openBook(meta, false, d);
-      } catch (error) {
-        await d.destroy();
-        throw error;
-      }
-    } finally {
-      $("home").inert = false;
+      const { meta } = await commitBook(await steadyLink(), note, {
+        id: key,
+        blob: f,
+      });
+      await openBook(meta, false, d);
+    } catch (error) {
+      await d.destroy();
+      throw error;
     }
-  });
+  } finally {
+    $("home").inert = false;
+  }
+}
+// 「ファイル」などから引っ張ってきたPDFを受け取る。受け取らないと、Safariは画面をそのPDFに替えてしまう。
+const carriesFile = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
+document.addEventListener("dragover", (e) => {
+  if (!carriesFile(e)) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = "copy";
+});
+document.addEventListener("drop", (e) => {
+  if (!carriesFile(e)) return;
+  e.preventDefault();
+  const files = [...e.dataTransfer.files], f = files[0], atHome = !$("home").hidden;
+  if (!f || document.querySelector("dialog[open]") || (atHome && (loading || $("home").inert))) return;
+  if (files.length > 1) return alert("ファイルは1つずつ入れてください。");
+  if (f.type === "application/pdf" || /\.pdf$/i.test(f.name)) return takeFile(atHome ? importPDF : addPDF, f);
+  if (!atHome && f.type.startsWith("image/")) return takeFile(insert, f);
+  alert(atHome ? "ここに入れられるのはPDFだけです。" : "ここに入れられるのは、PDFと画像だけです。");
+});
 function save() {
   return writer.edit();
 }
@@ -8648,7 +8706,7 @@ async function exportCurrent(asPDF) {
     const options = { ...exportOptions(), current: doc };
     const name = filename(snapshot.title);
     if (asPDF) {
-      const { portablePDF } = await import("./portable.js?v=ink45");
+      const { portablePDF } = await import("./portable.js?v=ink46");
       const file = await portablePDF(snapshot, readFile, {
         ...options,
         onPage: (n, total) => options.progress(1, 1, n, total),
@@ -8699,7 +8757,7 @@ async function exportPages(list, images) {
     const snapshot = structuredClone({ ...book, pages: list.map((i) => book.pages[i]) });
     const options = { ...exportOptions(), current: doc,
       onPage: (n, total) => (notice.textContent = n + " / " + total + " ページを準備中…") };
-    const { portablePDF, portableImages } = await import("./portable.js?v=ink45");
+    const { portablePDF, portableImages } = await import("./portable.js?v=ink46");
     const title = filename(snapshot.title), ranges = pageRanges(list);
     const name = title + "（" + (ranges.length > 24 ? list.length + "ページ分" : ranges + "ページ") + "）";
     if (!images) return await savePDF(await portablePDF(snapshot, readFile, options), name + ".pdf");
@@ -8907,6 +8965,12 @@ $("restore").onclick = () =>
     }
     // ゴミ箱にあったノートも、復元した時は一覧に出す。
     for (const b of data.books) if (b.folder === bin) delete b.folder;
+    // 同じ題名のノートが無ければ、元の題名のまま戻す。端末やアイコンを替えた時に、全部のノートへ「（復元コピー）」が付かない。
+    const titles = new Set([...cards.values()].map((v) => v.title));
+    for (const b of data.books) {
+      const title = b.title.replace(/（復元コピー）$/, "");
+      if (!titles.has(title)) b.title = title;
+    }
     const count = data.books.length;
     if (
       !confirm(
