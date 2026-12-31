@@ -510,7 +510,7 @@ export function listBooks(link, stop) {
     const began = Date.now();
     const watch = setInterval(() => { if (stop?.now || Date.now() - began > 15000) finish(); }, 100);
     try {
-      worker = new Worker("./storage.js?v=ink46", {type:"module"});
+      worker = new Worker("./storage.js?v=ink47", {type:"module"});
       worker.onerror = worker.onmessageerror = (event) => { event.preventDefault?.(); finish(); };
       worker.onmessage = ({data}) => finish(Array.isArray(data?.rows) ? data : null);
       worker.postMessage({list:true});
@@ -539,7 +539,7 @@ export function coverReader(link) {
     const fail = (event) => { event?.preventDefault?.(); broken = true; close(); finish(null); };
     const timer = setTimeout(fail, 8000);
     try {
-      worker ??= new Worker("./storage.js?v=ink46", {type:"module"});
+      worker ??= new Worker("./storage.js?v=ink47", {type:"module"});
       worker.onerror = worker.onmessageerror = fail;
       worker.onmessage = ({data}) => finish(data?.page ? data : null);
       worker.postMessage({cover:id});
@@ -584,7 +584,7 @@ export function inkSaver(database, book, report) {
       };
       const timeout = setTimeout(fallback, 4000);
       try {
-        worker ??= new Worker("./storage.js?v=ink46", {type:"module"});
+        worker ??= new Worker("./storage.js?v=ink47", {type:"module"});
         worker.onerror = worker.onmessageerror = fallback;
         worker.onmessage = ({data}) => {
           clearTimeout(timeout);

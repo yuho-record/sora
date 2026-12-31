@@ -904,6 +904,22 @@ footer > * {
 #modal:has(#pdfPlace:not([hidden])) {
   margin-top: 10%;
 }
+/* 引っ張ってきたPDFが入る場所。 */
+[data-aim="in"] {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+#pageGrid [data-aim="before"] {
+  box-shadow: -5px 0 0 var(--accent);
+}
+#pageGrid [data-aim="after"] {
+  box-shadow: 5px 0 0 var(--accent);
+}
+#pdfMany:not([hidden]) {
+  display: block;
+  color: var(--sub);
+  font-size: 13px;
+}
 #pdfHint:not([hidden]) {
   display: block;
   margin-top: 6px;

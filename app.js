@@ -1,4 +1,4 @@
-import { strokePaths, landing, landingView, landingWait, entryTip, batchPressure, pageSize, paperColors, paperTone, dotStep, cropOf, imageFrame, drawPhoto, tidyShape, denseLine } from "./ink.js?v=ink46";
+import { strokePaths, landing, landingView, landingWait, entryTip, batchPressure, pageSize, paperColors, paperTone, dotStep, cropOf, imageFrame, drawPhoto, tidyShape, denseLine } from "./ink.js?v=ink47";
 import { addRef, keepStamp,
   moveStamp,
   commitBook,
@@ -8,8 +8,8 @@ import { addRef, keepStamp,
   listBooks,
   editions,
   matchesLibrary, fileBooks, bin, purgeBooks, copyBooks,
-  historyOf, historyFiles, forgetHistory, clearHistory, openPast } from "./storage.js?v=ink46";
-const backup = () => import("./backup.js?v=ink46");
+  historyOf, historyFiles, forgetHistory, clearHistory, openPast } from "./storage.js?v=ink47";
+const backup = () => import("./backup.js?v=ink47");
 const $ = (id) => document.getElementById(id);
 // 2画面の時は、使っている側の面を指す。
 let desk = $("desk"),
@@ -42,12 +42,14 @@ $("look").onclick = () => switchLook(document.documentElement.dataset.look === "
 let unit = 1, textAdjust = "";
 // ホーム画面のアイコンから開いているか。
 const alone = () => matchMedia("(display-mode: standalone)").matches;
-const textWayKey = "sora.text.v1";
+const textWayKey = "sora.textWay.v1";
 const safari = /Version\/(\d+)\.(\d+)/.exec(navigator.userAgent);
 const oldPad = /^Apple/.test(navigator.vendor) && navigator.maxTouchPoints > 1 &&
   !(safari && +safari[1] + safari[2] / 100 >= 26.02);
 // WebKitは倍率や幅の指定を替えた後、中身の幅を前の値のまま残すことがある（枠は1180でも、中は688のまま等）。全体を並べ直させる。
 function relay() {
+  // 書いている間に全体を消すと、その画が途中で切れる。離してから行う。
+  if (active !== null) return void setTimeout(relay, 200);
   if (document.activeElement?.matches("input,textarea,#textField")) return;
   const at = $("home").scrollTop;
   document.body.style.display = "none";
@@ -1285,18 +1287,19 @@ async function beginNote(title, settings) {
   return id;
 }
 $("new").onclick = create;
-function pick(accept, fn) {
+function pick(accept, fn, many = false) {
   const f = $("file");
   f.value = "";
   f.accept = accept;
+  f.multiple = many;
   f.onchange = () => {
-    if (f.files[0]) takeFile(fn, f.files[0]);
+    if (f.files[0]) takeFile(fn, many ? byName(f.files) : f.files[0]);
   };
   f.click();
 }
-const takeFile = (fn, f) => fn(f).catch(() => {
+const takeFile = (fn, f) => fn(f).catch((error) => {
   makeRoom();
-  alert("読み込めません。ファイル形式と空き容量を確認してください。");
+  alert((error?.file ? "「" + error.file + "」が読み込めないので、どのPDFも入れていません。" : "読み込めません。") + "ファイル形式と空き容量を確認してください。");
 });
 async function pdf(file, quiet = false) {
   const lib = await import("./pdf.min.mjs");
@@ -1363,82 +1366,117 @@ pdfPlace.innerHTML = '<fieldset id="pdfInto"><legend>入れ先</legend><div><lab
   '<select id="pdfNote" aria-label="足すノート"></select>' +
   '<fieldset id="pdfSpot"><legend>場所</legend><div><label><input type="radio" name="spot" value="first"><span>先頭</span></label>' +
   '<label><input type="radio" name="spot" value="next"><span id="pdfNext"></span></label>' +
-  '<label><input type="radio" name="spot" value="last"><span>最後</span></label></div><small id="pdfHint">「続き」は、最後に開いていたページのすぐ次。</small></fieldset>';
+  '<label><input type="radio" name="spot" value="last"><span>最後</span></label></div><small id="pdfHint">「続き」は、最後に開いていたページのすぐ次。</small></fieldset>' +
+  '<small id="pdfMany"></small>';
 $("title").before(pdfPlace);
+const joinable = (b) => !b.stamps && b.folder !== bin;
 // 足せるノート。最近開いた順に並べ、開いたことの無いものは日付の新しい順に続ける。
 function notesToJoin() {
   const seen = readPlaces().map((p) => p[0]), turn = (b) => (seen.indexOf(b.id) + 1) || Infinity;
-  return [...cards.values()].filter((b) => !b.stamps && b.folder !== bin)
+  return [...cards.values()].filter(joinable)
     .sort((a, b) => (turn(a) === turn(b) ? b.time - a.time : turn(a) - turn(b)));
 }
-async function askPDF(name) {
-  const home = name !== undefined, notes = home ? notesToJoin() : [], fields = $("form").elements;
-  const asked = ask(home ? "PDFを読み込む" : "PDFのページを入れる",
-    ["元のページ比率", "A4 横・左に配置 ＋ 右に白紙", "A4 横・左に配置 ＋ 右にドット方眼"], name);
-  fields.into.value = home ? "new" : "old";
+// 足すノートの名前。フォルダを添え、それでも同じ名前が並ぶ時は、枚数と日付でも見分けられるようにする。
+function namesToJoin(notes) {
+  const names = notes.map((b) => b.title + (b.folder ? " ・ " + b.folder : ""));
+  return names.map((name, i) => names.indexOf(name) === names.lastIndexOf(name) ? name
+    : name + " ・ " + notes[i].count + "ページ ・ " + new Date(notes[i].time).toLocaleString("ja-JP", { dateStyle: "short", timeStyle: "short" }));
+}
+// into は初めに選んでおくノート、at は決まっている入れ場所（何ページ目の後ろか）。
+async function askPDF(files, { home = false, into = null, at = null } = {}) {
+  const many = files.length > 1, notes = home ? notesToJoin() : [], names = namesToJoin(notes), fields = $("form").elements;
+  const asked = ask(home ? (many ? files.length + "つのPDFを読み込む" : "PDFを読み込む")
+    : at === null ? "PDFのページを入れる" : at ? at + "ページ目の次にPDFを入れる" : "先頭にPDFを入れる",
+    ["元のページ比率", "A4 横・左に配置 ＋ 右に白紙", "A4 横・左に配置 ＋ 右にドット方眼"], home ? files[0].name.replace(/\.pdf$/i, "") : undefined);
+  $("pdfNote").replaceChildren(...notes.map((b, i) => new Option(names[i], b.id)));
+  const known = notes.some((b) => b.id === into);
+  if (known) $("pdfNote").value = into;
+  fields.into.value = home && !known ? "new" : "old";
   fields.spot.value = "next";
   $("pdfInto").hidden = !notes.length;
-  $("pdfNote").replaceChildren(...notes.map((b) => new Option(b.title, b.id)));
   $("pdfNext").textContent = home ? "続き" : "このページの次";
   const tell = pdfPlace.onchange = () => {
     const old = fields.into.value === "old";
-    $("title").hidden = old;
+    $("title").hidden = old || many;
     $("pdfNote").hidden = !home || !old;
     $("pdfHint").hidden = !home;
-    $("pdfSpot").hidden = !old;
+    $("pdfSpot").hidden = !old || at !== null;
+    $("pdfMany").hidden = !many;
+    $("pdfMany").textContent = old ? "PDFの名前の順に、続けて入れます。" : "PDF1つにつき、ノートを1冊作ります。題名はPDFの名前です。";
   };
   tell();
   pdfPlace.hidden = false;
   const choice = await asked;
   pdfPlace.hidden = true;
-  return choice && { title: choice[0], kind: choice[1], spot: fields.spot.value,
+  return choice && { title: choice[0], kind: choice[1], spot: fields.spot.value, at,
     into: home && fields.into.value === "old" ? $("pdfNote").value : null };
 }
 // 開いているノートに、PDFのページを足す。元のPDFはそのまま持ち、書いたページは動かさない。
-async function addPDF(f) {
+async function addPDF(files, at = null) {
   if (!ready || inserting || $("editor").inert || document.querySelector("dialog[open]")) return;
-  const v = version, choice = await askPDF();
-  if (choice && v === version) await putPDF(f, choice);
+  const v = version, choice = await askPDF(files, { at });
+  if (choice && v === version) await putPDF(files, choice);
 }
-async function putPDF(f, { spot, kind }) {
+// さっき入れたPDFのページ。10分の間は、ページ一覧の「元に戻す」で、まとめてゴミ箱へ入れられる。
+let lastPut = null;
+async function putPDF(files, { spot, kind, at }) {
   if (!canUseClipboard()) return;
-  const v = version;
+  const v = version, docs = [], put = [];
   inserting = true;
   finish();
   $("editor").inert = true;
-  let d, kept = false, at;
+  const first = at ?? (spot === "first" ? 0 : spot === "next" ? index + 1 : book.pages.length);
+  let failed = null;
   try {
-    d = await pdf(f);
-    if (!(await writer.flush()) || writer.dirty || v !== version) throw Error();
-    const key = uid(), start = doc ? await doc.end() : 0;
-    at = spot === "first" ? 0 : spot === "next" ? index + 1 : book.pages.length;
-    const fresh = Array.from({ length: d.numPages }, (_, i) => ({ ...blank(kind === 2), num: start + i + 1, margin: !!kind }));
-    const joined = doc ? { more: [...(book.more || []), { id: key, at: start }] } : { pdf: key };
-    savedState("saving");
-    // 写しが保存できてから、画面のノートに足す。
-    const { meta, conflict } = await commitBook(await steadyLink(),
-      { ...book, ...joined, pages: [...book.pages.slice(0, at), ...fresh, ...book.pages.slice(at)] },
-      { id: key, blob: f });
-    kept = true;
-    Object.assign(book, meta, joined);
-    book.pages.splice(at, 0, ...fresh);
-    if (doc) doc.join(key, start, d);
-    else {
-      doc = await bookPDF(book, true, d);
-      if (rest?.book === book) rest.doc = doc;
+    // 全部読めると分かってから入れ始める。1つでも開けなければ、ノートは変えない。
+    for (const f of files) {
+      docs.push(await pdf(f).catch((error) => {
+        // まとめて選んだ時は、どれが読めないのかを知らせる。
+        throw files.length > 1 ? Object.assign(Error(), { file: f.name }) : error;
+      }));
     }
-    if (conflict) savedState("conflict");
+    if (!(await writer.flush()) || writer.dirty || v !== version) throw Error();
+    savedState("saving");
+    for (const f of files) {
+      const d = docs[0], key = uid(), start = doc ? await doc.end() : 0, to = first + put.length;
+      const fresh = Array.from({ length: d.numPages }, (_, i) => ({ ...blank(kind === 2), num: start + i + 1, margin: !!kind }));
+      const joined = doc ? { more: [...(book.more || []), { id: key, at: start }] } : { pdf: key };
+      // 写しが保存できてから、画面のノートに足す。
+      const { meta, conflict } = await commitBook(await steadyLink(),
+        { ...book, ...joined, pages: [...book.pages.slice(0, to), ...fresh, ...book.pages.slice(to)] },
+        { id: key, blob: f });
+      docs.shift();
+      Object.assign(book, meta, joined);
+      book.pages.splice(to, 0, ...fresh);
+      put.push(...fresh);
+      if (doc) doc.join(key, start, d);
+      else {
+        doc = await bookPDF(book, true, d);
+        if (rest?.book === book) rest.doc = doc;
+      }
+      if (conflict) savedState("conflict");
+    }
+  } catch (error) {
+    failed = error;
   } finally {
-    if (!kept) d?.destroy();
+    for (const d of docs) d.destroy();
     if (!writer.dirty) savedState("saved");
     $("editor").inert = false;
     inserting = false;
   }
-  await show(at);
+  // 途中までしか入らなかった時も、入った分に合わせて出し直す。
+  if (put.length) {
+    lastPut = { book, pages: put, time: Date.now() };
+    await show(first);
+  }
+  if (failed) throw failed;
 }
-$("pdf").onclick = () => pick("application/pdf", importPDF);
-async function importPDF(f) {
-  const a = await askPDF(f.name.replace(/\.pdf$/i, ""));
+const isPDF = (f) => f.type === "application/pdf" || /\.pdf$/i.test(f.name);
+// 「資料2」は「資料10」より前。
+const byName = (files) => [...files].sort((a, b) => a.name.localeCompare(b.name, "ja", { numeric: true }));
+$("pdf").onclick = () => pick("application/pdf", importPDF, true);
+async function importPDF(files, into = null) {
+  const a = await askPDF(files, { home: true, into });
   if (!a) return;
   if (loading || !$("editor").hidden) return;
   if (a.into) {
@@ -1446,53 +1484,96 @@ async function importPDF(f) {
     await openBook({ id: a.into });
     if ($("editor").hidden) return;
     if (book.id !== a.into || !ready) throw Error();
-    return await putPDF(f, a);
+    return await putPDF(files, a);
   }
+  const many = files.length > 1, failed = [];
   $("home").inert = true;
   try {
-    const d = await pdf(f),
-      key = uid();
-    const note = {
-      id: uid(),
-      title: a.title,
-      ...(shelf && shelf !== bin ? { folder: shelf } : {}),
-      pdf: key,
-      pages: Array.from({ length: d.numPages }, (_, i) => ({
-        ...blank(a.kind === 2),
-        num: i + 1,
-        margin: !!a.kind,
-      })),
-    };
-    try {
-      const { meta } = await commitBook(await steadyLink(), note, {
-        id: key,
-        blob: f,
-      });
-      await openBook(meta, false, d);
-    } catch (error) {
-      await d.destroy();
-      throw error;
+    for (const f of files) {
+      if (many) shelfNote("PDFを読み込んでいます… " + (files.indexOf(f) + 1) + " / " + files.length);
+      let d;
+      try {
+        d = await pdf(f);
+        const key = uid();
+        const note = {
+          id: uid(),
+          title: many ? f.name.replace(/\.pdf$/i, "").trim() || "無題" : a.title,
+          ...(shelf && shelf !== bin ? { folder: shelf } : {}),
+          pdf: key,
+          pages: Array.from({ length: d.numPages }, (_, i) => ({
+            ...blank(a.kind === 2),
+            num: i + 1,
+            margin: !!a.kind,
+          })),
+        };
+        const { meta } = await commitBook(await steadyLink(), note, {
+          id: key,
+          blob: f,
+        });
+        if (many) await d.destroy();
+        else await openBook(meta, false, d);
+      } catch (error) {
+        await d?.destroy();
+        if (!many) throw error;
+        failed.push(f.name);
+      }
     }
   } finally {
     $("home").inert = false;
   }
+  if (!many) return;
+  await library();
+  shelfNote(files.length > failed.length ? files.length - failed.length + "冊のノートを作りました。" : "");
+  if (failed.length) alert("読み込めなかったPDFがあります。\n" + failed.join("\n"));
 }
 // 「ファイル」などから引っ張ってきたPDFを受け取る。受け取らないと、Safariは画面をそのPDFに替えてしまう。
 const carriesFile = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
+// 落とす先。一覧の札の上ならそのノート、ページ一覧の札の上なら、その前か後ろ。
+function dropSpot(e) {
+  if (overview.open) {
+    const el = e.target.closest?.("#pageGrid button");
+    if (!el) return { at: book.pages.length };
+    const r = el.getBoundingClientRect(), after = e.clientX > r.left + r.width / 2;
+    return { el, side: after ? "after" : "before", at: +el.value + after };
+  }
+  const el = e.target.closest?.(".book"), row = cards.get(el);
+  return row && joinable(row) ? { el, side: "in", into: row.id } : {};
+}
+let aimed = null;
+function showAim({ el, side } = {}) {
+  if (aimed && aimed !== el) delete aimed.dataset.aim;
+  aimed = el || null;
+  if (el) el.dataset.aim = side;
+}
 document.addEventListener("dragover", (e) => {
   if (!carriesFile(e)) return;
   e.preventDefault();
   e.dataTransfer.dropEffect = "copy";
+  showAim(dropSpot(e));
 });
+document.addEventListener("dragleave", (e) => { if (!e.relatedTarget) showAim(); });
 document.addEventListener("drop", (e) => {
+  showAim();
   if (!carriesFile(e)) return;
   e.preventDefault();
-  const files = [...e.dataTransfer.files], f = files[0], atHome = !$("home").hidden;
-  if (!f || document.querySelector("dialog[open]") || (atHome && (loading || $("home").inert))) return;
-  if (files.length > 1) return alert("ファイルは1つずつ入れてください。");
-  if (f.type === "application/pdf" || /\.pdf$/i.test(f.name)) return takeFile(atHome ? importPDF : addPDF, f);
-  if (!atHome && f.type.startsWith("image/")) return takeFile(insert, f);
-  alert(atHome ? "ここに入れられるのはPDFだけです。" : "ここに入れられるのは、PDFと画像だけです。");
+  const files = byName(e.dataTransfer.files), atHome = !$("home").hidden, onPages = overview.open, { into, at } = dropSpot(e);
+  if (!files.length) return;
+  const papers = files.every(isPDF);
+  if (!papers && (atHome || onPages)) return alert("ここに入れられるのはPDFだけです。");
+  if (!papers && files.length > 1) return alert("まとめて入れられるのはPDFだけです。画像は1枚ずつ入れてください。");
+  if (!papers && !files[0].type.startsWith("image/")) return alert("ここに入れられるのは、PDFと画像だけです。");
+  if (onPages) $("closeOverview").click();
+  // 2画面では、落とした側のノートに入れる。
+  const across = !atHome && rest?.desk.contains(e.target);
+  if (across && swapPane()) {
+    visiting = false;
+    showPane();
+  }
+  if (document.querySelector("dialog[open]") || (atHome ? loading || $("home").inert : !canUseClipboard() || rest?.desk.contains(e.target)))
+    return alert("今は入れられません。開いている窓を閉じるか、読み込みが終わってから、もう一度入れてください。");
+  if (atHome) return takeFile((v) => importPDF(v, into), files);
+  if (papers) return takeFile((v) => addPDF(v, at), files);
+  takeFile(insert, files[0]);
 });
 function save() {
   return writer.edit();
@@ -2919,6 +3000,11 @@ $("overview").onclick = () => {
   $("pageCount").textContent = (current + 1) + " / " + buttons.length;
   grid.replaceChildren(...buttons);
   showMarks();
+  const put = lastPut?.book === book && Date.now() - lastPut.time < 600000 ? lastPut.pages.map((p) => book.pages.indexOf(p)).filter((i) => i >= 0) : [];
+  if (put.length && put.length < buttons.length) note("さっき入れたPDFは" + put.length + "ページです。", () => {
+    const plan = buttons.map((_, i) => i).filter((i) => !put.includes(i));
+    return arrange(plan, [Math.min(put[0], plan.length - 1)], "入れたPDFの" + put.length + "ページをゴミ箱に入れました。");
+  });
   overview.showModal();
   buttons[current].scrollIntoView({ block: "center" });
   for (const button of buttons) observer.observe(button);
@@ -3183,7 +3269,7 @@ pdfPages.onclick = () => {
   pick("application/pdf", async (f) => {
     await closed;
     await addPDF(f);
-  });
+  }, true);
   $("modal").close("");
 };
 $("add").onclick = async () => {
@@ -8706,7 +8792,7 @@ async function exportCurrent(asPDF) {
     const options = { ...exportOptions(), current: doc };
     const name = filename(snapshot.title);
     if (asPDF) {
-      const { portablePDF } = await import("./portable.js?v=ink46");
+      const { portablePDF } = await import("./portable.js?v=ink47");
       const file = await portablePDF(snapshot, readFile, {
         ...options,
         onPage: (n, total) => options.progress(1, 1, n, total),
@@ -8757,7 +8843,7 @@ async function exportPages(list, images) {
     const snapshot = structuredClone({ ...book, pages: list.map((i) => book.pages[i]) });
     const options = { ...exportOptions(), current: doc,
       onPage: (n, total) => (notice.textContent = n + " / " + total + " ページを準備中…") };
-    const { portablePDF, portableImages } = await import("./portable.js?v=ink46");
+    const { portablePDF, portableImages } = await import("./portable.js?v=ink47");
     const title = filename(snapshot.title), ranges = pageRanges(list);
     const name = title + "（" + (ranges.length > 24 ? list.length + "ページ分" : ranges + "ページ") + "）";
     if (!images) return await savePDF(await portablePDF(snapshot, readFile, options), name + ".pdf");
@@ -8906,7 +8992,7 @@ $("backupAll").onclick = async () => {
     const partial = skipped.length > 0;
     offerBackup(
       file,
-      `Sora-${partial ? "PARTIAL-" : ""}${new Date().toISOString().replace(/[:.]/g, "-")}.zip`,
+      `hane-${partial ? "PARTIAL-" : ""}${new Date().toISOString().replace(/[:.]/g, "-")}.zip`,
       partial
         ? `一部のみ（${count}冊）をダウンロード`
         : "全冊のZIPをダウンロード",
