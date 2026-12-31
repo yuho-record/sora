@@ -108,7 +108,7 @@ async function archive(books, read, options, partial) {
       if (options.preview) {
         const drawn = [];
         try {
-          const { portablePDF } = await import("./portable.js?v=ink47");
+          const { portablePDF } = await import("./portable.js?v=ink48");
           const pdf = await portablePDF(
             book,
             (id) => (additions.get(id) || assets.get(id) || joined.get(id) || extras.get(id)).blob,
@@ -174,6 +174,8 @@ async function archive(books, read, options, partial) {
     noPreview,
     ...(bins.length ? { trash: bins, trashFiles: listed(spares) } : {}),
     ...(extras.size ? { moreFiles: listed(extras) } : {}),
+    // ペンの登録や画面の色など。前の版は知らない項目として読み飛ばす。
+    ...(Object.keys(options.settings || {}).length ? { settings: options.settings } : {}),
   };
   if (notebooks.length) {
     entries.push(await entry("index.json", json(manifest)));
@@ -341,8 +343,11 @@ export function selectCopy({ books, files }, index) {
   return { books: selected, files: attachments };
 }
 
+// 設定は文字の組だけを受け取る。読めない時も、ノートは復元する。
+const settingsOf = ({ settings }) => settings && typeof settings === "object" && !Array.isArray(settings)
+  ? Object.fromEntries(Object.entries(settings).filter(([key, value]) => key.startsWith("sora.") && typeof value === "string" && value.length < 20000)) : {};
 export async function unpack(f) {
-  const { books, files: listed, spares } = await readArchive(f);
+  const { books, files: listed, spares, info } = await readArchive(f);
   const files = new Map([...listed, ...[...spares].filter(([id]) => !listed.has(id))]);
   const keys = new Map(), fresh = new Map();
   for (const id of files.keys()) keys.set(id, crypto.randomUUID());
@@ -375,6 +380,7 @@ export async function unpack(f) {
   return {
     books,
     files: new Map([...files].map(([id, blob]) => [keys.get(id), blob])),
+    settings: settingsOf(info),
   };
 }
 export async function restore(database, { books, files }) {

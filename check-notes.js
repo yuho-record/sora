@@ -25,7 +25,7 @@ function show(db,b){
  btn.onclick=async()=>{
   btn.disabled=true
   try{
-   const {pack}=await import("./backup.js?v=ink47")
+   const {pack}=await import("./backup.js?v=ink48")
    const lost=new Set(),papers=new Set([b.pdf,...(b.more||[]).map(m=>m.id)])
    const file=await pack([b],async id=>{
     const kept=await read(db,"files",id).catch(()=>null)
@@ -37,7 +37,7 @@ function show(db,b){
    a.href=URL.createObjectURL(file);a.download="Sora-recovery.zip";a.textContent="ファイルに保存（.zip）"
    btn.replaceWith(a)
    const msg=document.createElement("p")
-   msg.textContent="救出用ZIPには編集データと添付が入ります。haneの「ZIP復元」で開けます。バックアップは暗号化されていません。"+(lost.size?"写真かPDFを"+lost.size+"点読み取れなかったため、そこは空白です。書いた線は全部入っています。":"")
+   msg.textContent="救出用ZIPには編集データと添付が入ります。haneの「設定」の「ZIPから戻す」で開けます。バックアップは暗号化されていません。"+(lost.size?"写真かPDFを"+lost.size+"点読み取れなかったため、そこは空白です。書いた線は全部入っています。":"")
    row.append(msg)
   }catch{btn.textContent="バックアップに失敗しました。再試行";btn.disabled=false}
  }

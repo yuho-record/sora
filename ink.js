@@ -965,6 +965,93 @@ function roundOf(ring) {
   return { u, v, p, q, turn, miss, area: Math.abs(area) };
 }
 export function tidyShape(raw, w, px = 1) {
+  return tidyCorners(raw, w, px) ?? tidyArc(raw, px);
+}
+// 角も輪も無い一画。片側にだけ曲がる物は、書き始めと終わりを通る円の弧にする。円から外れた物と、途中で1回だけ反対に曲がる物（S字）は、なめらかな1つの曲線にする。
+function tidyArc(raw, px) {
+  const pts = raw.filter((p, i) => !i || spanOf(p, raw[i - 1]) > 0);
+  if (pts.length < 3) return null;
+  const us = pts.map((p) => p[0]), vs = pts.map((p) => p[1]);
+  const size = Math.hypot(Math.max(...us) - Math.min(...us), Math.max(...vs) - Math.min(...vs));
+  if (size < 24 * px) return null;
+  const line = evenly(pts, 160), a = line[0], b = line.at(-1), c = spanOf(a, b);
+  if (c < 0.2 * size) return null;
+  // 両端を結ぶ線から見た、ふくらみの向きと深さ。
+  const m = [(b[0] - a[0]) / c, (b[1] - a[1]) / c], n = [-m[1], m[0]];
+  const deep = line.map((p) => (p[0] - a[0]) * n[0] + (p[1] - a[1]) * n[1]), far = Math.max(...deep) > -Math.min(...deep) ? Math.max(...deep) : Math.min(...deep);
+  if (Math.abs(far) < 0.03 * size) return null;
+  const snake = deep.some((d) => d * Math.sign(far) < -0.035 * size);
+  // 端の向きは、5度までのずれなら水平・垂直にそろえる。形ごと書き始めを中心に回す。
+  const lean = Math.atan2(m[1], m[0]), turn = snapTurn(lean, Math.PI / 2, 5 * degree) - lean, s = Math.sin(turn), k = Math.cos(turn);
+  const level = (list) => list.map(([u, v]) => [a[0] + (u - a[0]) * k - (v - a[1]) * s, a[1] + (u - a[0]) * s + (v - a[1]) * k, 1]);
+  const off = (list) => [Math.sqrt(list.reduce((t, d) => t + d * d, 0) / list.length), Math.max(...list.map(Math.abs))];
+  let best = null;
+  for (let i = -20; i <= 20 && !snake; i++) {
+    const h = far * (1 + i / 80), r = (c * c / 4 + h * h) / (2 * h), u = a[0] + m[0] * c / 2 + n[0] * (h - r), v = a[1] + m[1] * c / 2 + n[1] * (h - r);
+    const [mean, most] = off(line.map((p) => Math.hypot(p[0] - u, p[1] - v) - Math.abs(r)));
+    if (!best || mean < best.mean) best = { mean, most, u, v, r, h };
+  }
+  if (best && best.mean < 0.022 * size && best.most < 0.06 * size) {
+    const { u, v, r, h } = best, from = Math.atan2(a[1] - v, a[0] - u), half = Math.asin(Math.min(1, c / 2 / Math.abs(r)));
+    const sweep = -Math.sign(h) * 2 * (Math.abs(h) > Math.abs(r) ? Math.PI - half : half), steps = Math.max(12, Math.ceil(Math.abs(r * sweep) / 3.9));
+    return { kind: "arc", pts: level(Array.from({ length: steps + 1 }, (_, i) => [u + Math.abs(r) * Math.cos(from + sweep * i / steps), v + Math.abs(r) * Math.sin(from + sweep * i / steps)])) };
+  }
+  // 両端を止めた曲線を、描いた線にいちばん近づける。3次で足りなければ、「し」のように曲がり方が途中で変わる線のために5次で試す。
+  for (const order of [3, 5]) {
+    const curve = bentCurve(line, order, size, snake ? 0 : Math.sign(far));
+    if (!curve) continue;
+    const long = curve.reduce((s, p, i) => s + (i ? spanOf(curve[i - 1], p) : 0), 0);
+    return { kind: "arc", pts: level(evenly(curve, Math.max(12, Math.ceil(long / 3.9) + 1))) };
+  }
+  return null;
+}
+// line は等間隔の160点。side は曲がってよい向き（0なら、途中で1回だけ反対に曲がってよい）。合わなければ null。
+function bentCurve(line, order, size, side) {
+  const a = line[0], b = line.at(-1), many = order - 1, choose = order === 3 ? [1, 3, 3, 1] : [1, 5, 10, 10, 5, 1];
+  const parts = (t) => choose.map((n, i) => n * t ** i * (1 - t) ** (order - i));
+  const at = (q, t) => { const f = parts(t); return [0, 1].map((j) => f[0] * a[j] + f[order] * b[j] + q.reduce((s, p, i) => s + f[i + 1] * p[j], 0)); };
+  let times = line.map((_, i) => i / 159), q;
+  for (let round = 0; round < 8; round++) {
+    // 最小二乗。右の2列が、横と縦の答え。
+    const m = Array.from({ length: many }, () => Array(many + 2).fill(0));
+    line.forEach((p, k) => {
+      const f = parts(times[k]);
+      for (let i = 0; i < many; i++) {
+        for (let j = 0; j < many; j++) m[i][j] += f[i + 1] * f[j + 1];
+        for (const j of [0, 1]) m[i][many + j] += f[i + 1] * (p[j] - f[0] * a[j] - f[order] * b[j]);
+      }
+    });
+    for (let i = 0; i < many; i++) for (let r = 0; r < many; r++) if (r !== i) {
+      const k = m[r][i] / m[i][i];
+      for (let j = i; j < many + 2; j++) m[r][j] -= k * m[i][j];
+    }
+    q = m.map((row, i) => [row[many] / row[i], row[many + 1] / row[i]]);
+    if (!q.flat().every(Number.isFinite)) return null;
+    const dense = Array.from({ length: 401 }, (_, i) => at(q, i / 400));
+    let from = 0;
+    times = line.map((p, i) => {
+      if (!i) return 0;
+      if (i === 159) return 1;
+      let near = from;
+      for (let j = from; j < Math.min(401, from + 40); j++) if (spanOf(dense[j], p) < spanOf(dense[near], p)) near = j;
+      return (from = near) / 400;
+    });
+  }
+  const curve = Array.from({ length: 81 }, (_, i) => at(q, i / 80)), miss = line.map((p, i) => spanOf(p, at(q, times[i])));
+  if (!(Math.sqrt(miss.reduce((t, d) => t + d * d, 0) / 160) < 0.016 * size && Math.max(...miss) < 0.04 * size)) return null;
+  // 2回以上反対に曲がる線（波）と、急に折れる線は、描いたまま残す。まっすぐな所の、10度までの小さな揺れは数えない。
+  const runs = [];
+  for (let i = 1; i < 80; i++) {
+    const p = curve[i - 1], o = curve[i], e = curve[i + 1], d = (o[0] - p[0]) * (e[1] - o[1]) - (o[1] - p[1]) * (e[0] - o[0]);
+    const bend = Math.atan2(d, (o[0] - p[0]) * (e[0] - o[0]) + (o[1] - p[1]) * (e[1] - o[1]));
+    if (Math.abs(bend) > 16 * degree) return null;
+    if (runs.length && runs.at(-1) * bend >= 0) runs[runs.length - 1] += bend;
+    else runs.push(bend);
+  }
+  const lobes = runs.filter((v) => Math.abs(v) > 10 * degree), turns = lobes.filter((v, i) => i && v * lobes[i - 1] < 0).length;
+  return lobes.reduce((t, v) => t + Math.abs(v), 0) < 20 * degree || turns > (side ? 0 : 1) ? null : curve;
+}
+function tidyCorners(raw, w, px) {
   const pts = raw.filter((p, i) => !i || spanOf(p, raw[i - 1]) > 0);
   if (pts.length < 3) return null;
   const us = pts.map((p) => p[0]), vs = pts.map((p) => p[1]);

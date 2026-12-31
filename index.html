@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="ja" data-look="paper">
+<html lang="ja" data-look="paper" data-sizing>
   <meta charset="utf-8" /><meta
     name="viewport"
     content="width=device-width,initial-scale=1,user-scalable=no"
-  /><meta name="apple-mobile-web-app-capable" content="yes" /><meta
+  /><meta name="apple-mobile-web-app-capable" content="yes" /><meta name="theme-color" content="#faf8f2" /><meta
     http-equiv="Content-Security-Policy"
     content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' blob: data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; form-action 'none'; base-uri 'none'"
   />
@@ -12,7 +12,7 @@
     href="icon.png"
   /><meta name="apple-mobile-web-app-title" content="hane" />
   <link rel="icon" href="cover.svg" /><title>hane</title
-  ><link rel="stylesheet" href="style.css?v=ink47" />
+  ><link rel="stylesheet" href="style.css?v=ink48" />
   <body>
     <dialog id="progress">
       <p id="notice"></p>
@@ -23,17 +23,18 @@
       <header>
         <b class="brand"><i data-lucide="feather"></i>hane</b
         ><span class="grow"></span
-        ><button id="look" title="画面の色を替える"><i data-lucide="palette"></i><span></span></button
-        ><button id="keep" aria-haspopup="dialog"><i data-lucide="archive"></i>バックアップ</button>
+        ><button id="keep" aria-haspopup="dialog"><i data-lucide="settings"></i>設定</button>
       </header>
       <div id="folders" role="navigation" aria-label="フォルダ"></div>
       <main>
+        <button id="upFolder" hidden><i data-lucide="chevron-left"></i><span></span></button>
         <div class="line">
-          <h1>ノート一覧</h1>
+          <h1>ホーム</h1>
+          <button id="folderMore" title="フォルダの名前を変える・なくす" aria-label="フォルダの名前を変える・なくす" aria-haspopup="dialog" hidden><i data-lucide="ellipsis"></i></button>
           <span class="grow"></span
           ><button id="pdf"><i data-lucide="file-up"></i>PDFを読み込む</button
           ><button id="new"><i data-lucide="plus"></i>新規ノート</button
-          ><button class="primary" id="quick" title="前と同じ台紙で、すぐに書き始める">
+          ><button class="primary" id="quick" title="前と同じ用紙で、すぐに書き始める">
             <i data-lucide="pen-line"></i>すぐ書く
           </button>
         </div>
@@ -49,20 +50,19 @@
           <span id="findCount" role="status"></span>
           <select id="order" aria-label="一覧の並び順" hidden><option value="new">新しい順</option><option value="title">題名順</option></select>
           <div id="views" role="group" aria-label="一覧の見せ方" hidden><button data-view="large">大</button><button data-view="middle">中</button><button data-view="small">小</button><button data-view="list">リスト</button></div>
-          <button id="sortBooks" hidden>整理</button>
+          <button id="sortBooks" hidden>選択</button>
         </div>
+        <div id="shelfTop">
         <div class="line" id="shelfTools" hidden>
           <strong id="shelfCount"></strong>
+          <button id="binAll">すべて選ぶ</button>
           <button id="shelfNone" hidden>選択を解除</button>
+          <span class="turn"></span>
           <select id="shelfTo" aria-label="移す先のフォルダ"></select>
-          <input id="shelfName" maxlength="40" placeholder="フォルダの名前" aria-label="フォルダの名前" autocomplete="off" hidden>
-          <button id="shelfMove">移す</button>
-          <button id="shelfRename">名前を変える</button>
-          <button id="shelfDissolve">フォルダをなくす</button>
+          <button id="shelfName">名前を変える</button>
           <button id="shelfCopy">複製</button>
           <button id="shelfPast" aria-haspopup="dialog">前の状態</button>
           <button id="shelfBin">ゴミ箱に入れる</button>
-          <button id="binAll" hidden>すべて選ぶ</button>
           <button id="binBack" hidden>元の場所に戻す</button>
           <button id="binPurge" hidden>完全に削除</button>
         </div>
@@ -70,7 +70,9 @@
           <span id="shelfMessage" role="status"></span>
           <button id="shelfUndo" hidden>元に戻す</button>
         </div>
+        </div>
         <div id="grid"></div>
+        <div id="hollow" hidden><strong></strong><p></p></div>
       </main>
     </section>
     <section id="editor" hidden>
@@ -127,49 +129,70 @@
           <i class="off" data-lucide="chevron-right"></i><i class="on" data-lucide="plus"></i></button
         ><button id="mark" aria-pressed="false"><i data-lucide="bookmark"></i></button
         ><button id="add"><i data-lucide="file-plus-2"></i>ページ追加</button
-        ><button id="paperSettings" aria-haspopup="dialog">台紙</button
+        ><button id="paperSettings" aria-haspopup="dialog">用紙</button
         ><button id="fit">100%</button>
       </footer>
     </section>
-    <dialog id="keepMenu" aria-label="バックアップ">
-      <button id="backupAll"><i data-lucide="archive"></i>一括保存</button>
-      <button id="restore" title="ZIPバックアップを復元"><i data-lucide="archive-restore"></i>ZIP復元</button>
+    <dialog id="keepMenu" aria-label="設定">
+      <div class="row">
+        画面の色
+        <span class="pair" role="group" aria-label="画面の色"><button id="lookWhite" data-look="white">白</button><button id="lookPaper" data-look="paper">紙</button></span>
+      </div>
+      <h2>バックアップ</h2>
+      <button id="backupAll"><i data-lucide="archive"></i>全部のノートをZIPに保存</button>
+      <button id="restore" title="ZIPから戻す"><i data-lucide="archive-restore"></i>ZIPから戻す</button>
       <div id="backupStatus" hidden>
         <span id="backupMessage" role="status"></span>
-        <button id="checkZip">保存したZIPを確認</button>
+        <button id="checkZip">ZIPの中身を確かめる</button>
       </div>
       <div class="rescue">
         <span id="shelfTotal"></span>
-        <a href="./check-notes.html">保存状況の確認・救出</a><span>版 2026-12-31 709a9d2</span><span id="room"></span>
+        <a href="./check-notes.html">ノートが出てこない時</a><span>版 2026-12-31 465b9d1</span><span id="room"></span>
       </div>
+    </dialog>
+    <dialog id="folderMenu" aria-labelledby="menuTitle">
+      <h2 id="menuTitle"></h2>
+      <button id="shelfRename"><i data-lucide="pen-line"></i>名前を変える</button>
+      <label class="pickRow"><i data-lucide="folder-input"></i><select id="menuTo" aria-label="移す先のフォルダ"></select></label>
+      <button id="menuCopy"><i data-lucide="copy"></i>複製</button>
+      <button id="menuPast" aria-haspopup="dialog"><i data-lucide="history"></i>前の状態を開く</button>
+      <button id="shelfDissolve"><i data-lucide="folder-minus"></i><span>フォルダだけなくす<small>中のノートは、1つ上に残る</small></span></button>
+      <button id="menuBin"><i data-lucide="trash-2"></i><span id="menuBinLabel"></span></button>
     </dialog>
     <dialog id="moreMenu" aria-label="その他">
       <h2>書き出す</h2>
+      <div class="row">
+        <span class="pair wide" role="group" aria-label="書き出すページ"><button data-range="all">全部のページ</button><button data-range="this">このページだけ</button></span>
+      </div>
       <div id="exports"></div>
-      <div id="swipeRow">ページの送り方</div>
-      <div>
+      <button id="outSome"><i data-lucide="layout-grid"></i>ページを選んで書き出す</button>
+      <h2>バックアップ</h2>
+      <div id="keepOne"></div>
+      <h2>書く時の設定</h2>
+      <div class="row" id="swipeRow">ページの送り方</div>
+      <div class="row" id="modeRow">線の補正</div>
+      <div class="row">
         画面の色
-        <span id="looks" role="group" aria-label="画面の色"><button data-look="white">白</button><button data-look="paper">紙</button></span>
+        <span class="pair" role="group" aria-label="画面の色"><button data-look="white">白</button><button data-look="paper">紙</button></span>
       </div>
     </dialog>
     <dialog id="overviewDialog" aria-labelledby="overviewTitle">
       <div class="line">
         <h2 id="overviewTitle">ページ一覧</h2>
         <span class="grow" id="pageCount"></span>
-        <button id="onlyMarks" aria-pressed="false">しおり</button>
-        <button id="organize" aria-pressed="false" aria-controls="pageTools">整理</button>
+        <button id="openTrash" hidden>ゴミ箱</button>
+        <button id="onlyMarks" aria-pressed="false" hidden>しおり</button>
+        <button id="organize" aria-pressed="false" aria-controls="pageTools">選択</button>
         <button id="closeOverview" autofocus>閉じる</button>
       </div>
       <div id="pageTools" hidden>
         <strong id="selectedPage"></strong>
-        <button id="selectMany" aria-pressed="false">複数選ぶ</button>
-        <select id="position" aria-label="移動後のページ番号"></select>
-        <button id="movePage">移動</button>
-        <button id="duplicatePage">直後に複製</button>
+        <button id="allPages">すべて選ぶ</button>
+        <select id="position" aria-label="移動先のページ"></select>
+        <button id="duplicatePage">複製</button>
         <button id="pagesPDF">PDFにする</button>
         <button id="pagesImages">画像にする</button>
         <button id="deletePages">ゴミ箱に入れる</button>
-        <button id="openTrash">ゴミ箱</button>
       </div>
       <div id="pageGrid"></div>
       <div id="overviewNote">
@@ -253,12 +276,12 @@
         </div>
         <div class="line">
           <button type="button" id="cancel">キャンセル</button
-          ><button class="primary">決定</button>
+          ><button class="primary" id="agree">決定</button>
         </div>
       </form>
     </dialog>
     <input type="file" id="file" hidden />
     <script src="icons.js"></script>
-    <script src="app.js?v=ink47" type="module"></script>
+    <script src="app.js?v=ink48" type="module"></script>
   </body>
 </html>

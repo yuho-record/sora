@@ -68,6 +68,19 @@ export function fileBooks(database, places) {
   });
 }
 
+// 一覧から題名だけを変える。書いた日は変えない。
+export function nameBook(database, id, title) {
+  return new Promise((resolve, reject) => {
+    const tx = database.transaction("books", "readwrite"), store = tx.objectStore("books"), read = store.get(id);
+    read.onsuccess = () => {
+      if (!read.result) return tx.abort();
+      store.put({ ...read.result, title, revision: crypto.randomUUID() }, id);
+    };
+    tx.onabort = () => reject(tx.error || Error("保存失敗"));
+    tx.oncomplete = () => resolve();
+  });
+}
+
 // ノートが使う写真とPDFの番号。more は、あとから足したPDF。
 function filesOf(b, into) {
   if (b.pdf) into.add(b.pdf);
@@ -510,7 +523,7 @@ export function listBooks(link, stop) {
     const began = Date.now();
     const watch = setInterval(() => { if (stop?.now || Date.now() - began > 15000) finish(); }, 100);
     try {
-      worker = new Worker("./storage.js?v=ink47", {type:"module"});
+      worker = new Worker("./storage.js?v=ink48", {type:"module"});
       worker.onerror = worker.onmessageerror = (event) => { event.preventDefault?.(); finish(); };
       worker.onmessage = ({data}) => finish(Array.isArray(data?.rows) ? data : null);
       worker.postMessage({list:true});
@@ -539,7 +552,7 @@ export function coverReader(link) {
     const fail = (event) => { event?.preventDefault?.(); broken = true; close(); finish(null); };
     const timer = setTimeout(fail, 8000);
     try {
-      worker ??= new Worker("./storage.js?v=ink47", {type:"module"});
+      worker ??= new Worker("./storage.js?v=ink48", {type:"module"});
       worker.onerror = worker.onmessageerror = fail;
       worker.onmessage = ({data}) => finish(data?.page ? data : null);
       worker.postMessage({cover:id});
@@ -584,7 +597,7 @@ export function inkSaver(database, book, report) {
       };
       const timeout = setTimeout(fallback, 4000);
       try {
-        worker ??= new Worker("./storage.js?v=ink47", {type:"module"});
+        worker ??= new Worker("./storage.js?v=ink48", {type:"module"});
         worker.onerror = worker.onmessageerror = fallback;
         worker.onmessage = ({data}) => {
           clearTimeout(timeout);

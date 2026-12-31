@@ -4,4 +4,4 @@ iPadで使う手書きノートのWebアプリです。ノートは使ってい�
 
 PDF.js（Apache License 2.0）は PDF-LICENSE と cmaps/LICENSE、Lucide（ISC License）は LUCIDE-LICENSE を参照してください。
 
-版 709a9d2
+版 465b9d1

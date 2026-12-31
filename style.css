@@ -43,8 +43,13 @@ body {
   height: 100%;
   overflow: hidden;
 }
+/* 準備ができるまで見せない。部品が読めなかった時も、6秒たてば出る。 */
 :root[data-sizing] body > * {
-  visibility: hidden !important;
+  visibility: hidden;
+  animation: appear 0s 6s forwards;
+}
+@keyframes appear {
+  to { visibility: visible; }
 }
 #home {
   position: fixed;
@@ -102,7 +107,7 @@ header {
 /* 左の216pxはフォルダの列。 */
 main {
   margin: 0 0 0 216px;
-  padding: 16px 24px 5vh;
+  padding: 16px 24px 96px;
 }
 h1 {
   font-size: 24px;
@@ -120,6 +125,13 @@ input {
   padding: 10px;
   min-height: 41px;
   justify-content: center;
+}
+/* キーボードで選んでいる所の線も、画面の色に合わせる。 */
+:focus-visible {
+  outline: 2px solid var(--accent);
+}
+:root:not([data-keys]) :is(button, select, a, input[type="radio"], input[type="checkbox"]):focus-visible {
+  outline: none;
 }
 /* タップの後に残る hover は塗らない。色を塗るのは、選んでいる物と、押している間だけ。 */
 button:active,
@@ -199,6 +211,9 @@ dialog {
   border-radius: 16px;
   color: inherit;
   padding: 26px;
+}
+dialog:focus {
+  outline: none;
 }
 dialog::backdrop {
   background: #22262e66;
@@ -397,17 +412,17 @@ button[hidden] {
   background: #ffe2cc;
   color: #742500;
 }
+/* 薄くするのは、少し長くかかる時だけ。すぐ終わる操作でちらつかせない。 */
 #home[inert] {
   opacity: 0.75;
-}
-#tools {
-  justify-content: safe center;
+  transition: opacity 0.2s 0.5s;
 }
 #tools button:disabled {
   opacity: 0.4;
 }
 /* たまに使う物の窓。右上の「⋯」の下に出し、外に触れたら閉じる。 */
 #moreMenu,
+#folderMenu,
 #keepMenu {
   width: 304px;
   margin: 44px 8px 0 auto;
@@ -420,12 +435,70 @@ button[hidden] {
   width: 340px;
   margin-top: 56px;
 }
+#folderMenu {
+  width: 292px;
+  margin: 0;
+}
+#folderMenu h2 {
+  padding: 6px 10px 8px;
+  border-bottom: 1px solid var(--line);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+}
+#folderMenu small {
+  display: block;
+  font-size: 12px;
+  color: var(--sub);
+}
+#folderMenu button span {
+  text-align: left;
+}
+#folderMenu .pickRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding-left: 12px;
+}
+#folderMenu .pickRow svg {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  pointer-events: none;
+}
+#folderMenu select {
+  margin-left: -4px;
+  flex: 1;
+  min-width: 0;
+  min-height: 48px;
+  padding: 0;
+  background: none;
+  font-size: 15px;
+}
+#folderMenu [hidden] {
+  display: none;
+}
+#menuBin, #menuBin svg {
+  color: #b3261e !important;
+}
+#pdfPages:not([hidden]) {
+  width: 100%;
+  min-height: 48px;
+  justify-content: center;
+  border: 1px solid var(--edge);
+}
+#folderMenu > button,
+#moreMenu > button,
 #keepMenu > button {
   width: 100%;
   min-height: 48px;
   justify-content: flex-start;
   font-size: 15px;
 }
+#folderMenu svg,
+#moreMenu > button svg,
 #keepMenu svg {
   color: var(--sub);
 }
@@ -456,16 +529,19 @@ button[hidden] {
   background: var(--accent);
 }
 #keepMenu::backdrop,
+#folderMenu::backdrop,
 #moreMenu::backdrop {
   background: none;
 }
-#moreMenu h2 {
+#moreMenu h2,
+#keepMenu h2 {
   padding: 8px 10px 2px;
   font-size: 12px;
   font-weight: 400;
   color: var(--sub);
 }
-#moreMenu > div {
+#moreMenu .row,
+#keepMenu .row {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -474,37 +550,60 @@ button[hidden] {
   font-size: 15px;
   white-space: nowrap;
 }
-#moreMenu #exports {
-  display: block;
-  padding: 0 0 4px;
-  border-bottom: 1px solid var(--line);
+#exports,
+#keepOne {
+  padding-bottom: 4px;
 }
-#exports button {
+#moreMenu h2 ~ h2,
+#keepMenu h2 {
+  border-top: 1px solid var(--line);
+}
+#exports button,
+#keepOne button {
   width: 100%;
   min-height: 44px;
   justify-content: flex-start;
   font-size: 15px;
 }
-#exports svg {
+#exports svg,
+#keepOne svg {
   color: var(--sub);
 }
 #moreMenu select {
   margin-left: auto;
   min-height: 44px;
 }
-#looks {
+/* どれか1つを選ぶ並び。選んだ所だけを、白い面で浮かせる。 */
+.pair,
+#views {
   display: flex;
   margin-left: auto;
-  border-radius: 10px;
+  padding: 2px;
+  border-radius: 12px;
   background: var(--quiet);
 }
-#looks button {
-  min-width: 60px;
+.pair button,
+#views button {
+  min-width: 56px;
   min-height: 44px;
+  white-space: nowrap;
+  color: var(--sub);
 }
-#looks [aria-pressed="true"] {
-  background: var(--accent);
-  color: var(--on);
+#views button {
+  min-width: 46px;
+}
+.pair.wide {
+  flex: 1;
+}
+.pair.wide button {
+  flex: 1;
+}
+.pair [aria-pressed="true"],
+#views [aria-pressed="true"] {
+  background: var(--face);
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: 0 1px 3px #182f5433;
 }
 #lassoMenu {
   width: 290px;
@@ -571,8 +670,9 @@ button[hidden] {
   width: 100%;
 }
 #tools button[aria-haspopup="dialog"] {
-  margin-left: -8px;
-  padding-inline: 6px;
+  gap: 2px;
+  font-size: 14px;
+  white-space: nowrap;
 }
 
 /* タップ後の hover が残っても、オフを青く表示しない。 */
@@ -723,12 +823,12 @@ footer > * {
   background: var(--weak);
   color: var(--accent);
 }
-#organize[aria-pressed="true"], #pageTools #selectMany[aria-pressed="true"], #pageTools #movePage:enabled {
+#organize[aria-pressed="true"] {
   background: var(--accent);
   color: var(--on);
 }
 #pageGrid [aria-pressed="true"], #trashGrid [aria-pressed="true"] {
-  outline: 3px solid #a5530c;
+  outline: 3px solid var(--accent);
   outline-offset: 1px;
 }
 #overviewDialog .line, #trashDialog .line {
@@ -1221,9 +1321,10 @@ footer > * {
   font-size: 12px;
   color: var(--sub);
 }
-#folders [aria-pressed="true"], #folders [aria-pressed="true"] small {
-  background: var(--accent);
-  color: var(--on);
+#folders [aria-pressed="true"] {
+  background: var(--weak);
+  color: var(--accent);
+  font-weight: 600;
 }
 .branch {
   position: relative;
@@ -1252,43 +1353,157 @@ footer > * {
 .fold[aria-expanded="true"] svg {
   transform: rotate(90deg);
 }
-.branch:has([aria-pressed="true"]) .fold svg {
-  color: var(--on);
-}
 #newFolder {
   color: var(--accent);
 }
 #folders.deep #newFolder {
   padding-left: 38px;
 }
-#views {
-  display: flex;
-  border-radius: 10px;
-  background: var(--quiet);
-}
 #views[hidden] {
   display: none;
 }
-#views button {
-  min-width: 44px;
-  min-height: 44px;
-  white-space: nowrap;
-}
-#views [aria-pressed="true"], #sortBooks[aria-pressed="true"] {
+#sortBooks[aria-pressed="true"] {
   background: var(--accent);
   color: var(--on);
 }
 /* ノートかフォルダを持ち上げている間は、入れられる所を点線で示す。 */
-#folders.dropping [data-into] {
+#home.dropping [data-into], #stampGroups.dropping .into {
   outline: 2px dashed var(--accent);
   outline-offset: -3px;
 }
-#folders.dropping .over, #folders.dropping .over small {
+#home.dropping .over, #home.dropping .over small, #stampGroups.dropping .over {
   background: var(--accent);
   color: var(--on);
 }
-#folders.dropping > .folder:not([data-into]) {
+#home.dropping .folder:not([data-into]), #stampGroups.dropping button:not(.into) {
   opacity: 0.35;
+}
+/* 右に並ぶフォルダの札。ノートの札と大きさをそろえ、絵だけを変える。 */
+.tile {
+  min-width: 0;
+  padding: 0;
+  text-align: left;
+  border-radius: 8px;
+  -webkit-touch-callout: none;
+}
+.tile[hidden] {
+  display: none;
+}
+.tile strong {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin: 0 0 3px;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.tile .cover {
+  color: var(--accent);
+  background: none;
+  border-color: transparent;
+}
+.tile .cover svg {
+  width: 100%;
+  height: 100%;
+  fill: var(--weak);
+}
+.tile .cover path {
+  stroke-width: 1.6px;
+  vector-effect: non-scaling-stroke;
+}
+#home.dropping .tile {
+  outline-offset: 3px;
+}
+#home.dropping .tile.over {
+  box-shadow: 0 0 0 5px var(--accent);
+}
+#home.dropping .tile.along, #home.dropping .branch .along {
+  opacity: 0.35;
+}
+#home.dropping .same {
+  outline: none;
+}
+#home.dropping .tile.over .cover {
+  color: var(--on);
+}
+#grid.here small > span {
+  display: none;
+}
+#upFolder {
+  margin: -8px 0 -14px -12px;
+  min-height: 44px;
+  gap: 4px;
+  color: var(--accent);
+  max-width: 100%;
+}
+#upFolder span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+main h1 {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#folderMore {
+  min-width: 44px;
+  color: var(--sub);
+}
+/* 選べる札には丸を出し、選ぶと塗って印を入れる。横になぞる間は、画面を送らない。 */
+#grid.choosing :is(.book, .tile), #pageGrid.choosing button, #trashGrid button {
+  position: relative;
+  touch-action: pan-y;
+}
+#grid.choosing[data-view="list"] .cover {
+  touch-action: none;
+}
+/* リストでは、丸を絵の左に出す。 */
+#grid.choosing[data-view="list"] :is(.book:not(.empty), .tile):not([hidden]) {
+  padding-left: 36px;
+}
+#grid.choosing :is(.book:not(.empty), .tile)::after, #pageGrid.choosing button::after, #trashGrid button::after {
+  content: "";
+  position: absolute;
+  left: 7px;
+  top: 7px;
+  width: 26px;
+  height: 26px;
+  border: 2px solid var(--face);
+  border-radius: 50%;
+  background: #ffffffb3;
+  box-shadow: 0 0 0 1.5px #1d2b3a59;
+  color: var(--on);
+  font: 700 15px/22px -apple-system, sans-serif;
+  text-align: center;
+  pointer-events: none;
+}
+#grid.choosing :is(.book:not(.empty), .tile)[aria-pressed="true"]::after, #pageGrid.choosing [aria-pressed="true"]::after, #trashGrid [aria-pressed="true"]::after {
+  content: "\2713\FE0E";
+  background: var(--accent);
+}
+/* 小さい札では、絵が隠れないように丸も小さくする。 */
+#grid.choosing[data-view="list"] :is(.book:not(.empty), .tile)::after, #grid.choosing[data-view="small"] :is(.book:not(.empty), .tile)::after {
+  width: 20px;
+  height: 20px;
+  font-size: 12px;
+  line-height: 16px;
+}
+#grid.choosing[data-view="list"] :is(.book:not(.empty), .tile)::after {
+  top: calc(50% - 12px);
+}
+/* 選んでいる間は、今のページの枠を消す。選んだページと見分けられるように。 */
+#pageGrid.choosing [aria-current] {
+  border-color: transparent;
+}
+#pageGrid.choosing [aria-current][aria-pressed="false"] {
+  background: none;
+}
+#pageGrid.choosing [aria-pressed="true"] {
+  background: var(--weak);
 }
 #grid[data-view="middle"] {
   grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
@@ -1317,7 +1532,7 @@ footer > * {
   grid-template-columns: 1fr;
   gap: 0;
 }
-#grid[data-view="list"] .book:not(.empty):not([hidden]) {
+#grid[data-view="list"] .book:not(.empty):not([hidden]), #grid[data-view="list"] .tile:not([hidden]) {
   flex-direction: row;
   align-items: center;
   gap: 14px;
@@ -1331,23 +1546,27 @@ footer > * {
   margin: 0;
   border-radius: 5px;
 }
-#grid[data-view="list"] .book:not(.empty) strong {
+#grid[data-view="list"] :is(.book:not(.empty), .tile) strong {
   flex: 1;
   margin: 0;
   -webkit-line-clamp: 1;
 }
-#grid[data-view="list"] .book:not(.empty) small {
+#grid[data-view="list"] :is(.book:not(.empty), .tile) small {
   flex: none;
   max-width: 50%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-#grid[data-view="list"] .book[aria-pressed="true"] {
+#grid[data-view="list"] [aria-pressed="true"] {
   box-shadow: inset 4px 0 0 var(--accent);
 }
 /* 狭い画面では、フォルダを一覧の上に置く。 */
 @media (max-width: 720px) {
+  #shelfNote {
+    left: 0;
+    max-width: calc(100% - 32px);
+  }
   #folders {
     position: static;
     width: auto;
@@ -1367,23 +1586,80 @@ footer > * {
   left: 0;
   top: 0;
   z-index: 5;
-  max-width: 220px;
-  padding: 10px 14px;
+  width: 140px;
+  box-sizing: border-box;
+  padding: 6px;
   border-radius: 12px;
   background: var(--face);
   box-shadow: 0 8px 22px #0b254544;
-  color: var(--accent);
-  font-weight: 600;
+  pointer-events: none;
+}
+#carried > * {
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  pointer-events: none;
+}
+#carried > span {
+  height: 74px;
+  border-radius: 7px;
+  background: var(--ground);
+}
+#carried canvas, #carried svg {
+  position: static;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  box-shadow: none;
+}
+#carried svg {
+  color: var(--accent);
+  fill: var(--weak);
+}
+#carried svg path {
+  stroke-width: 1px;
+}
+#carried strong {
+  margin-top: 5px;
+  font-size: 13px;
+}
+#carried small {
+  min-height: 17px;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
 }
 #shelfTools #binPurge {
   color: #b3261e;
 }
+/* 下の方のノートを選んでいる間も、移す・消す・完了がいつも見える。 */
+#shelfTop {
+  display: flow-root;
+}
+#shelfTop:has(#shelfTools:not([hidden])) {
+  position: sticky;
+  top: 52px;
+  z-index: 2;
+  background: var(--ground);
+}
+/* 上の段は、選んだ数と「完了」。下の段は、選んだ物にできること。 */
+#shelfTools #sortBooks {
+  order: 1;
+  margin-left: auto;
+}
+#shelfTools .turn {
+  order: 2;
+  flex-basis: 100%;
+}
+#shelfTools .turn ~ :not(#sortBooks) {
+  order: 3;
+}
+#shelfTools button {
+  padding-inline: 9px;
+}
 #shelfTools {
-  padding: 10px 14px;
+  padding: 8px 12px;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--quiet);
@@ -1392,22 +1668,72 @@ footer > * {
   opacity: 0.4;
 }
 #shelfTo {
-  min-width: 180px;
-}
-#shelfName {
-  width: 220px;
+  width: 146px;
   min-height: 44px;
-  font-size: 16px;
+  border: 1px solid var(--edge);
+  background: var(--face);
+}
+#shelfTo:disabled, #position:disabled {
+  opacity: 0.4;
 }
 #shelfNote:not(:has(#shelfMessage:not(:empty))) {
   display: none;
 }
+/* 書く画面の知らせ（#said）と同じ形で、同じ所に出す。一覧は押し下げない。 */
 #shelfNote {
-  margin-top: 10px;
+  position: fixed;
+  left: 216px;
+  right: 0;
+  bottom: calc(20px + env(safe-area-inset-bottom));
+  z-index: 5;
+  width: fit-content;
+  max-width: calc(100% - 248px);
+  min-height: 44px;
+  margin: 0 auto;
+  padding: 2px 16px;
+  gap: 6px;
+  box-sizing: border-box;
+  border: 1px solid var(--edge);
+  border-radius: 14px;
+  background: var(--face);
+  box-shadow: 0 2px 10px #182f5422;
+  /* 文の上から触れた時は、下にある札が受ける。押せるのは「元に戻す」だけ。 */
+  pointer-events: none;
 }
-.book[aria-pressed="true"] {
+#shelfNote #shelfUndo {
+  pointer-events: auto;
+  margin-right: -10px;
+  border: none;
+  background: none;
+  color: var(--accent);
+  font-weight: 600;
+}
+/* 何も無い所に出す、次にできることの案内。 */
+#hollow:not([hidden]) {
+  max-width: 420px;
+  margin: 72px auto;
+  text-align: center;
+}
+#hollow strong {
+  font-size: 16px;
+}
+#hollow p {
+  margin: 8px 0 0;
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--sub);
+}
+main:has(#hollow:not([hidden])) #grid {
+  margin: 0;
+}
+#home.finding #folders [aria-pressed="true"] {
+  background: none;
+  color: inherit;
+  font-weight: inherit;
+}
+:is(.book, .tile)[aria-pressed="true"] {
   background: var(--weak);
-  box-shadow: 0 0 0 5px var(--weak), 0 0 0 7px var(--accent);
+  box-shadow: 0 0 0 4px var(--weak), 0 0 0 6px var(--accent);
 }
 #turnMenu button {
   justify-content: center;
@@ -1447,6 +1773,7 @@ footer > * {
   gap: 12px;
 }
 #stampNote {
+  flex: 1;
   margin: 2px 0 6px;
   color: var(--sub);
   font-size: 13px;
@@ -1477,6 +1804,62 @@ footer > * {
   border-color: transparent;
   color: var(--accent);
 }
+#stampBack {
+  color: var(--accent);
+  min-height: 44px;
+  white-space: nowrap;
+}
+#stampGroups .got {
+  box-shadow: inset 0 0 0 2px var(--accent);
+  background: var(--weak);
+  color: var(--accent);
+}
+#carriedStamp {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 6;
+  width: 84px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--face);
+  box-shadow: 0 8px 22px #0b254544;
+  pointer-events: none;
+}
+#carriedStamp canvas {
+  position: static;
+  display: block;
+  height: auto;
+}
+/* 用紙の下に出す短い知らせ。書くのを邪魔しないよう、押せるのは「元に戻す」だけ。 */
+#said:not([hidden]) {
+  position: absolute;
+  left: 50%;
+  bottom: 64px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: max-content;
+  box-sizing: border-box;
+  max-width: calc(100% - 24px);
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid var(--edge);
+  border-radius: 14px;
+  background: var(--face);
+  box-shadow: 0 2px 10px #182f5422;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+#said button {
+  margin-right: -10px;
+  min-height: 44px;
+  color: var(--accent);
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: auto;
+}
 /* 2段まで見せ、続きは中で送る。 */
 #stampList {
   display: grid;
@@ -1506,13 +1889,22 @@ footer > * {
   height: auto;
 }
 /* 縦向き810pxで、ペンの時の道具が1列に収まるようにする。 */
+/* 道具は左、色は右に決めて置き、間に、その道具だけの設定を出す。どの道具を選んでも、押す所が動かない。 */
 #tools {
   gap: 3px;
   --part: 9px;
+  --slot: 37px;
+  justify-content: flex-start;
+}
+#tools > .color.parted {
+  margin-left: auto;
 }
 /* 道具の種類の間に細い線を引く。押せる部品は増やさない。幅が足りないminiでは、線も間も無くす。 */
+@media (max-width: 860px) {
+  #tools { --slot: 35px; }
+}
 @media (max-width: 800px) {
-  #tools { --part: 0px; }
+  #tools { --part: 0px; --slot: 34px; }
 }
 .parted {
   position: relative;
@@ -1538,18 +1930,28 @@ footer > * {
   background: var(--edge);
 }
 #editor > footer { --part: 13px; }
-#tools > button.active:not(.color) {
+/* 塗るのは、今の道具1つだけ。入っている設定と、開いている板（.way）は、薄い色と線で見せる。 */
+#tools > button.way.active {
+  background: var(--weak);
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+#tools > button.active:not(.color, .way) {
   background: var(--accent);
   color: var(--on);
 }
 #tools > button.color.active { background: none; }
 #tools > button.color.active span { box-shadow: 0 0 0 2.5px var(--bar), 0 0 0 4.5px var(--accent); }
 #tools > select, #editor > footer > select { background: none; }
-/* 縦向き744pxのminiでも、右端の色まで見えて押せるように、足りない分だけ縮める。 */
+/* 縦向き744pxのminiでも、右端の色まで見えて押せる幅にする。 */
 #tools > button:not(.color) {
   flex: 0 1 auto;
   min-width: 34px;
   padding-inline: 8px;
+}
+#tools > button[title]:not(.color, #magnet, #partTool, #returnTool, [aria-haspopup]) {
+  flex: none;
+  width: var(--slot);
 }
 #tools > select {
   flex: 0 1 auto;
@@ -1635,7 +2037,8 @@ footer > * {
 #editor > footer { grid-area: foot; }
 #penBar { grid-area: pens; }
 /* 書く画面のメニューは1段40px。色の付く所は36pxに見せ、押せる高さは段いっぱいにする。 */
-#tools, #editor > footer { padding: 0 4px; }
+#editor > footer { padding: 0 4px; }
+#tools { padding: 0 max(4px, calc((100% - 860px) / 2)); }
 #editor > footer { padding-bottom: env(safe-area-inset-bottom); }
 #editor > header button, #tools > *, #editor > footer > * {
   box-sizing: border-box;
@@ -1770,7 +2173,7 @@ footer > * {
   box-shadow: 0 1px 4px #16253633;
 }
 /* 一覧の表紙は枠いっぱいに出す。縦の用紙は全体が入る大きさにし、左右は静かな地の色のまま。 */
-.book .cover {
+.book .cover, .tile .cover {
   height: auto;
   aspect-ratio: 1.414;
   margin-bottom: 9px;
@@ -1784,6 +2187,15 @@ footer > * {
   max-height: none;
   object-fit: contain;
   box-shadow: none;
+}
+/* 後から描けた表紙は、急に出さず、ふわっと出す。 */
+@media (prefers-reduced-motion: no-preference) {
+  .cover .late {
+    animation: arrive 0.18s ease-out;
+  }
+}
+@keyframes arrive {
+  from { opacity: 0; }
 }
 #next .on, #next.more .off {
   display: none;
@@ -1817,7 +2229,7 @@ main > .line:first-of-type {
   margin-right: 14px;
 }
 /* 題名の行数が違っても、表紙の高さをそろえる。 */
-.book:not(.empty):not([hidden]), .shelfBook:not([hidden]) {
+.book:not(.empty):not([hidden]), .tile:not([hidden]), .shelfBook:not([hidden]) {
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -1861,3 +2273,24 @@ main > .line:first-of-type {
 #pastDialog { width: min(560px, 92vw); }
 #pastList { display: grid; gap: 8px; max-height: 55vh; overflow: auto; }
 #pastList button { background: var(--weak); display: flex; justify-content: space-between; align-items: center; min-height: 48px; }
+/* 縦のiPadや、画面を分けた時など、少し狭い画面では、題名に1段使う。もっと狭い時は、検索にも1段使う。 */
+@media (max-width: 580px), (min-width: 721px) and (max-width: 900px) {
+  main > .line:first-of-type { flex-wrap: wrap; }
+  main > .line:first-of-type h1 { max-width: calc(100% - 60px); }
+  main > .line:first-of-type .grow { flex: 1 0 100%; }
+}
+@media (max-width: 580px), (min-width: 721px) and (max-width: 800px) {
+  #finder { flex-wrap: wrap; }
+  #find { flex: 1 0 100%; }
+  #finder #order { margin-left: 0; }
+  #findCount:empty { display: none; }
+  #home:not(.finding) #views { margin-left: auto; }
+}
+/* 画面を分けて1/3にした時。絵を省いて、3つのボタンと一覧の見せ方を1段に収める。 */
+@media (max-width: 360px) {
+  main > .line:first-of-type button:not(#folderMore) svg { display: none; }
+  main > .line:first-of-type button:not(#folderMore) { flex: 1 0 auto; padding: 8px 6px; }
+  #finder { gap: 4px; }
+  #finder #order { width: 98px; padding-left: 8px; }
+  #views button { min-width: 0; padding: 0 9px; }
+}
