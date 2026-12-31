@@ -108,7 +108,7 @@ async function archive(books, read, options, partial) {
       if (options.preview) {
         const drawn = [];
         try {
-          const { portablePDF } = await import("./portable.js?v=ink49");
+          const { portablePDF } = await import("./portable.js?v=ink50");
           const pdf = await portablePDF(
             book,
             (id) => (additions.get(id) || assets.get(id) || joined.get(id) || extras.get(id)).blob,
@@ -186,7 +186,7 @@ async function archive(books, read, options, partial) {
       "original は元のPDF、images は挿入画像です。対応関係は index.json を参照してください。",
       ...(extras.size ? ["more は、あとからノートに入れたPDFです。"] : []),
       ...(bins.length ? ["trash.json と trash は、ゴミ箱に入れたページです。pages.pdf と ink には含みません。"] : []),
-      "再編集するときは ZIP を展開せずに hane で復元してください。",
+      "再編集するときは ZIP を展開せずに haneノート で復元してください。",
       "",
       ...notebooks.map((n) => n.path + "   " + n.title),
       ...skipped.map((t) => "収録できなかったノート   " + t),

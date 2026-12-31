@@ -1,4 +1,4 @@
-import { strokePaths, landing, landingView, landingWait, entryTip, batchPressure, pageSize, paperColors, paperTone, dotStep, cropOf, imageFrame, drawPhoto, tidyShape, denseLine } from "./ink.js?v=ink49";
+import { strokePaths, landing, landingView, landingWait, entryTip, batchPressure, pageSize, paperColors, paperTone, dotStep, cropOf, imageFrame, drawPhoto, tidyShape, denseLine } from "./ink.js?v=ink50";
 import { addRef, keepStamp,
   moveStamp,
   commitBook,
@@ -8,8 +8,8 @@ import { addRef, keepStamp,
   listBooks,
   editions,
   matchesLibrary, fileBooks, bin, purgeBooks, copyBooks,
-  nameBook, historyOf, historyFiles, forgetHistory, clearHistory, openPast } from "./storage.js?v=ink49";
-const backup = () => import("./backup.js?v=ink49");
+  nameBook, historyOf, historyFiles, forgetHistory, clearHistory, openPast } from "./storage.js?v=ink50";
+const backup = () => import("./backup.js?v=ink50");
 const $ = (id) => document.getElementById(id);
 // 窓を開く。Safariは中の最初のボタンに枠を付けるので、選ばれているように見えないよう、窓そのものを選んでおく。
 function present(dialog) {
@@ -9339,7 +9339,7 @@ async function exportCurrent(asPDF) {
     const options = { ...exportOptions(), current: doc };
     const name = filename(snapshot.title);
     if (asPDF) {
-      const { portablePDF } = await import("./portable.js?v=ink49");
+      const { portablePDF } = await import("./portable.js?v=ink50");
       const file = await portablePDF(snapshot, readFile, {
         ...options,
         onPage: (n, total) => options.progress(1, 1, n, total),
@@ -9390,7 +9390,7 @@ async function exportPages(list, images) {
     const snapshot = structuredClone({ ...book, pages: list.map((i) => book.pages[i]) });
     const options = { ...exportOptions(), current: doc,
       onPage: (n, total) => (notice.textContent = n + " / " + total + " ページを準備中…") };
-    const { portablePDF, portableImages } = await import("./portable.js?v=ink49");
+    const { portablePDF, portableImages } = await import("./portable.js?v=ink50");
     const title = filename(snapshot.title), ranges = pageRanges(list);
     const name = title + "（" + (ranges.length > 24 ? list.length + "ページ分" : ranges + "ページ") + "）";
     if (!images) return await savePDF(await portablePDF(snapshot, readFile, options), name + ".pdf");
